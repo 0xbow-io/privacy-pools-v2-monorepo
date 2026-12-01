@@ -26,7 +26,7 @@
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
-    "test": "pnpm typecheck && vitest run",
+    "test": "node scripts/test-env-check.mjs && pnpm typecheck && vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit -p tsconfig.eslint.json",
     "clean": "rm -rf dist",
