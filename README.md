@@ -1,5 +1,7 @@
 # Privacy Pools V2
 
+[![CI — Core SDK](https://img.shields.io/github/actions/workflow/status/0xbow-io/privacy-pools-v2-monorepo/ci-core-sdk.yml?branch=main&label=core-sdk)](https://github.com/0xbow-io/privacy-pools-v2-monorepo/actions/workflows/ci-core-sdk.yml)
+
 A monorepo for Privacy Pools V2, containing smart contracts, ZK circuits, and a TypeScript SDK.
 
 ## Structure
@@ -24,13 +26,13 @@ privacy-pools-v2/
 
 1. Install [git-lfs](https://git-lfs.com/) in your system and run `git lfs install` to instrument it in your user account.
 
-This is used to include all the artifacts of the circom circuits without degrading the repository's performance
+This is used to include all the artifacts of the circom circuits without degrading the repository's performance.
 
 2. Clone the repository:
 
 ```bash
-git clone https://github.com/0xbow/privacy-pools-v2.git
-cd privacy-pools-v2
+git clone https://github.com/0xbow-io/privacy-pools-v2-monorepo.git
+cd privacy-pools-v2-monorepo
 ```
 
 3. Install dependencies:
