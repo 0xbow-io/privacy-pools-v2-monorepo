@@ -27,6 +27,13 @@ contract PrivacyPoolRelay is IPrivacyPoolRelay {
   ///   rather than a public constant to avoid a solc constant-getter member-access compiler bug.
   uint256 internal constant _MAX_BATCH = 10;
 
+  /// @dev Byte length of `abi.encode(PayoutRouting)` (four static words): the plain payout data
+  uint256 internal constant _PAYOUT_ROUTING_LENGTH = 128;
+
+  /// @dev Byte length of `abi.encode(PayoutRouting, bytes32 announcementHash)`: payout data that also commits
+  ///   to the ERC-5564 announcement. Only `relayAndAnnounce` accepts it.
+  uint256 internal constant _BOUND_PAYOUT_ROUTING_LENGTH = 160;
+
   /*///////////////////////////////////////////////////////////////
                             IMMUTABLES
   ///////////////////////////////////////////////////////////////*/
@@ -76,6 +83,7 @@ contract PrivacyPoolRelay is IPrivacyPoolRelay {
     IPoolVault.TransactParams calldata _transactParams,
     IPoolVault.NoteData[] calldata _noteData
   ) external payable {
+    _requirePlainPayout(_transactParams.data);
     _relay(_proof, _transactParams, _noteData);
   }
 
@@ -90,6 +98,7 @@ contract PrivacyPoolRelay is IPrivacyPoolRelay {
     IPoolVault.TransactParams calldata _transactParams,
     IPoolVault.NoteData[] calldata _noteData
   ) external payable {
+    _requirePlainPayout(_transactParams.data);
     // Step 1: register the account in the keystore the pool will verify against, UNLESS it is already
     // registered with the exact requested nullifying key. Resolving the keystore off the pool (rather
     // than caching it) guarantees registration targets the exact tree `transact` reads. The skip makes
@@ -128,6 +137,17 @@ contract PrivacyPoolRelay is IPrivacyPoolRelay {
     PayoutRouting memory _payout = abi.decode(_transactParams.data, (PayoutRouting));
     require(_announcement.stealthAddress == _payout.recipient, PrivacyPoolRelay_AnnouncementRecipientMismatch());
 
+    // Full binding (opt-in, chosen by the prover): if the proof-bound data also commits to
+    // keccak256(abi.encode(announcement)), every announcement field must match it. The data sits inside the proof
+    // context, so a front-runner or relayer cannot swap the ephemeral key, metadata or scheme id, and cannot strip
+    // the commitment either. The plain 128 byte form keeps the previous address-only behavior.
+    uint256 _dataLength = _transactParams.data.length;
+    if (_dataLength != _PAYOUT_ROUTING_LENGTH) {
+      require(_dataLength == _BOUND_PAYOUT_ROUTING_LENGTH, PrivacyPoolRelay_AnnouncementRequired());
+      (, bytes32 _announcementHash) = abi.decode(_transactParams.data, (PayoutRouting, bytes32));
+      require(_announcementHash == keccak256(abi.encode(_announcement)), PrivacyPoolRelay_AnnouncementNotBound());
+    }
+
     // Relay first (funds land at the stealth address), then announce. The external announce call is the
     // LAST action and this contract holds no persistent state, so there is no reentrancy surface (CEI).
     _relay(_proof, _transactParams, _noteData);
@@ -165,6 +185,8 @@ contract PrivacyPoolRelay is IPrivacyPoolRelay {
       uint256 _amountOut = _proofs[_i].amountOut();
       require(_amountOut > 0, PrivacyPoolRelay_ZeroWithdrawal());
       require(_proofs[_i].tokenIdOut() == _asset, PrivacyPoolRelay_InconsistentAsset());
+
+      _requirePlainPayout(_transactParams[_i].data);
 
       // Reuse the already-decoded _ref for item 0 (avoids a redundant abi.decode of the same calldata)
       PayoutRouting memory _payout = _i == 0 ? _ref : abi.decode(_transactParams[_i].data, (PayoutRouting));
@@ -267,6 +289,13 @@ contract PrivacyPoolRelay is IPrivacyPoolRelay {
       _fee: _payout.feeAmount,
       _gasFunding: msg.value
     });
+  }
+
+  /// @notice Rejects payout data that carries more than `PayoutRouting` outside `relayAndAnnounce`
+  /// @dev A proof whose data commits to an announcement must only execute together with that announcement
+  /// @param _data The proof-bound `_transactParams.data`
+  function _requirePlainPayout(bytes calldata _data) internal pure {
+    require(_data.length <= _PAYOUT_ROUTING_LENGTH, PrivacyPoolRelay_AnnouncementRequired());
   }
 
   /// @notice Distributes withdrawn funds to the recipient and fee recipient
