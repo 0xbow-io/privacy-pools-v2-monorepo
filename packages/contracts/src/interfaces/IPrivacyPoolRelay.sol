@@ -97,6 +97,19 @@ interface IPrivacyPoolRelay {
   ///   fund-safety issue. This is the on-chain half of the SDK's STLTH-18 binding.
   error PrivacyPoolRelay_AnnouncementRecipientMismatch();
 
+  /// @notice Thrown when `_transactParams.data` commits to an announcement hash that does not equal
+  ///   `keccak256(abi.encode(_announcement))`
+  /// @dev Bound form: `data = abi.encode(PayoutRouting, bytes32 announcementHash)`. The data is inside the proof
+  ///   context, so the announcement (scheme id, stealth address, ephemeral key, metadata) is fixed by the proof
+  ///   and a submitter cannot swap any field. No circuit change: the context already covers `data`.
+  error PrivacyPoolRelay_AnnouncementNotBound();
+
+  /// @notice Thrown when `_transactParams.data` carries more than `PayoutRouting` outside `relayAndAnnounce`,
+  ///   or has a length that is neither the plain nor the bound form inside it
+  /// @dev Stops a proof that commits to an announcement from being executed without that announcement
+  ///   (through `relay`, `registerAndRelay` or `relayBatch`), which would also break discovery.
+  error PrivacyPoolRelay_AnnouncementRequired();
+
   /// @notice Thrown when fee amount exceeds asset's maxRelayFee
   error PrivacyPoolRelay_FeeExceedsMax();
 
@@ -208,8 +221,10 @@ interface IPrivacyPoolRelay {
   ///   Enforces on-chain that `_announcement.stealthAddress` equals the PayoutRouting recipient decoded
   ///   from `_transactParams.data`, so the announcement cannot name an address this withdrawal does not
   ///   fund (the on-chain half of STLTH-18). The other announcement fields (`ephemeralPubKey`, `schemeId`,
-  ///   `metadata`) are forwarded as-is, not proven — a wrong ephemeral key only breaks off-chain
-  ///   discovery of an otherwise-correctly-funded payment and is recoverable by re-announcing. The
+  ///   `metadata`) are forwarded as-is, not proven, UNLESS the data uses the bound form
+  ///   `abi.encode(PayoutRouting, keccak256(abi.encode(_announcement)))`: then the whole announcement is fixed by
+  ///   the proof context and any other announcement reverts with `PrivacyPoolRelay_AnnouncementNotBound`. The
+  ///   plain form keeps the previous address-only behavior for existing clients. The
   ///   withdrawal relays first (funds land at the stealth address), then the pinned `ANNOUNCER` is called
   ///   so the recipient can discover it. Permissionless, like `relay`.
   /// @param _proof The Groth16 proof with public signals (uses amountOut and tokenIdOut)

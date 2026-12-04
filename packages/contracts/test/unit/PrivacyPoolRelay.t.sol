@@ -1148,6 +1148,154 @@ contract UnitPrivacyPoolRelay is TestUtils {
     );
   }
 
+  function _boundParams(
+    RelayTransactParams memory _relayParams,
+    IPrivacyPoolRelay.Announcement memory _committed
+  ) internal view returns (IPoolVault.TransactParams memory _params) {
+    _params = _buildRelayTransactParams(_relayParams);
+    _params.data =
+      abi.encode(abi.decode(_params.data, (IPrivacyPoolRelay.PayoutRouting)), keccak256(abi.encode(_committed)));
+  }
+
+  function test_RelayAndAnnounce_WhenDataCommitsToTheAnnouncement(
+    TransactProofParams memory _fuzz,
+    RelayTransactParams memory _relayParams,
+    address _caller,
+    uint256 _schemeId,
+    bytes memory _ephemeralPubKey,
+    bytes memory _metadata
+  ) external whenAssetIsNative(_fuzz) assumeValidETHRecipient(_relayParams.recipient) {
+    _relayParams.feeAmount = 0;
+    _relayParams.gasFunding = 0;
+    _relayParams.feeRecipient = address(0);
+    vm.assume(_caller != _relayParams.recipient);
+    vm.assume(_caller != address(_relay));
+    // A zero recipient is coerced to 0xBEEF by the params builder; keep the announced address in sync
+    vm.assume(_relayParams.recipient != address(0));
+    IPrivacyPoolRelay.Announcement memory _a = IPrivacyPoolRelay.Announcement({
+      schemeId: _schemeId,
+      stealthAddress: _relayParams.recipient,
+      ephemeralPubKey: _ephemeralPubKey,
+      metadata: _metadata
+    });
+    IPoolVault.TransactParams memory _params = _boundParams(_relayParams, _a);
+    ProofLibV2.TransactProof memory _proof = buildMockTransactProof(_fuzz, _params, _defaultNoteData);
+
+    // It should call pool transact
+    _mockAndExpect(
+      mockPoolVault, abi.encodeCall(IPoolVault.transact, (_proof, _params, _defaultNoteData)), abi.encode()
+    );
+    vm.mockCall(_announcer, abi.encodeWithSelector(IERC5564Announcer.announce.selector), abi.encode());
+    vm.deal(address(_relay), _fuzz.amountOut);
+    // It should call announcer announce with the committed announcement
+    vm.expectCall(
+      _announcer,
+      abi.encodeCall(IERC5564Announcer.announce, (_schemeId, _relayParams.recipient, _ephemeralPubKey, _metadata))
+    );
+
+    vm.prank(_caller);
+    _relay.relayAndAnnounce(_proof, _params, _defaultNoteData, _a);
+  }
+
+  function test_RelayAndAnnounce_WhenDataCommitsToADifferentAnnouncement(
+    TransactProofParams memory _fuzz,
+    RelayTransactParams memory _relayParams,
+    address _caller,
+    bytes memory _committedKey,
+    bytes memory _submittedKey
+  ) external {
+    vm.assume(keccak256(_committedKey) != keccak256(_submittedKey));
+    _fuzz.amountOut = bound(_fuzz.amountOut, 1, type(uint128).max);
+    IPoolVault.TransactParams memory _plain = _buildRelayTransactParams(_relayParams);
+    address _stealth = abi.decode(_plain.data, (IPrivacyPoolRelay.PayoutRouting)).recipient;
+    IPrivacyPoolRelay.Announcement memory _committed = IPrivacyPoolRelay.Announcement({
+      schemeId: SCHEME_ID, stealthAddress: _stealth, ephemeralPubKey: _committedKey, metadata: ANNOUNCE_METADATA
+    });
+    IPoolVault.TransactParams memory _params = _boundParams(_relayParams, _committed);
+    ProofLibV2.TransactProof memory _proof = buildMockTransactProof(_fuzz, _params, _defaultNoteData);
+
+    // It should not call pool transact
+    vm.mockCallRevert(
+      mockPoolVault, abi.encodeWithSelector(IPoolVault.transact.selector), abi.encode('SHOULD_NOT_RELAY')
+    );
+    // It should not call the announcer
+    vm.expectCall(_announcer, abi.encodeWithSelector(IERC5564Announcer.announce.selector), 0);
+
+    IPrivacyPoolRelay.Announcement memory _swapped = _committed;
+    _swapped.ephemeralPubKey = _submittedKey;
+    // It should revert with PrivacyPoolRelay_AnnouncementNotBound
+    vm.expectRevert(IPrivacyPoolRelay.PrivacyPoolRelay_AnnouncementNotBound.selector);
+    vm.prank(_caller);
+    _relay.relayAndAnnounce(_proof, _params, _defaultNoteData, _swapped);
+  }
+
+  function test_RelayAndAnnounce_WhenDataLengthIsNeitherPlainNorBound(
+    TransactProofParams memory _fuzz,
+    RelayTransactParams memory _relayParams,
+    address _caller,
+    bytes memory _tail
+  ) external {
+    vm.assume(_tail.length != 0 && _tail.length != 32);
+    _fuzz.amountOut = bound(_fuzz.amountOut, 1, type(uint128).max);
+    IPoolVault.TransactParams memory _params = _buildRelayTransactParams(_relayParams);
+    address _stealth = abi.decode(_params.data, (IPrivacyPoolRelay.PayoutRouting)).recipient;
+    _params.data = bytes.concat(_params.data, _tail);
+    ProofLibV2.TransactProof memory _proof = buildMockTransactProof(_fuzz, _params, _defaultNoteData);
+
+    // It should revert with PrivacyPoolRelay_AnnouncementRequired
+    vm.expectRevert(IPrivacyPoolRelay.PrivacyPoolRelay_AnnouncementRequired.selector);
+    vm.prank(_caller);
+    _relay.relayAndAnnounce(
+      _proof,
+      _params,
+      _defaultNoteData,
+      IPrivacyPoolRelay.Announcement({
+        schemeId: SCHEME_ID, stealthAddress: _stealth, ephemeralPubKey: EPHEMERAL_PUB_KEY, metadata: ANNOUNCE_METADATA
+      })
+    );
+  }
+
+  function test_Relay_WhenDataCommitsToAnAnnouncement(
+    TransactProofParams memory _fuzz,
+    RelayTransactParams memory _relayParams,
+    address _caller,
+    bytes memory _tail
+  ) external {
+    vm.assume(_tail.length != 0);
+    _fuzz.amountOut = bound(_fuzz.amountOut, 1, type(uint128).max);
+    IPoolVault.TransactParams memory _params = _buildRelayTransactParams(_relayParams);
+    _params.data = bytes.concat(_params.data, _tail);
+    ProofLibV2.TransactProof memory _proof = buildMockTransactProof(_fuzz, _params, _defaultNoteData);
+    vm.mockCallRevert(
+      mockPoolVault, abi.encodeWithSelector(IPoolVault.transact.selector), abi.encode('SHOULD_NOT_RELAY')
+    );
+
+    // It should revert with PrivacyPoolRelay_AnnouncementRequired
+    vm.expectRevert(IPrivacyPoolRelay.PrivacyPoolRelay_AnnouncementRequired.selector);
+    vm.prank(_caller);
+    _relay.relay(_proof, _params, _defaultNoteData);
+  }
+
+  function test_RegisterAndRelay_WhenDataCommitsToAnAnnouncement(
+    TransactProofParams memory _fuzz,
+    RelayTransactParams memory _relayParams,
+    address _caller,
+    address _account,
+    bytes memory _tail
+  ) external {
+    vm.assume(_tail.length != 0);
+    _fuzz.amountOut = bound(_fuzz.amountOut, 1, type(uint128).max);
+    IPoolVault.TransactParams memory _params = _buildRelayTransactParams(_relayParams);
+    _params.data = bytes.concat(_params.data, _tail);
+    ProofLibV2.TransactProof memory _proof = buildMockTransactProof(_fuzz, _params, _defaultNoteData);
+
+    // It should revert with PrivacyPoolRelay_AnnouncementRequired before touching the keystore
+    vm.expectCall(mockPoolVault, abi.encodeCall(IPoolVault.keystore, ()), 0);
+    vm.expectRevert(IPrivacyPoolRelay.PrivacyPoolRelay_AnnouncementRequired.selector);
+    vm.prank(_caller);
+    _relay.registerAndRelay(_account, 1, 1, 1, '', _proof, _params, _defaultNoteData);
+  }
+
   /*///////////////////////////////////////////////////////////////
                               RECEIVE
   ///////////////////////////////////////////////////////////////*/

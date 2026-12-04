@@ -13,6 +13,8 @@ UnitPrivacyPoolRelay::constructor
     └── It should revert with PrivacyPoolRelay_RootHistoryTooSmall
 
 UnitPrivacyPoolRelay::relay
+├── When data commits to an announcement
+│   └── It should revert with PrivacyPoolRelay_AnnouncementRequired
 ├── When withdrawnValue is zero
 │   └── It should revert with PrivacyPoolRelay_ZeroWithdrawal
 ├── When recipient is zero
@@ -87,6 +89,8 @@ UnitPrivacyPoolRelay::relay
                 └── It should revert with ETHTransferFailed
 
 UnitPrivacyPoolRelay::registerAndRelay
+├── When data commits to an announcement
+│   └── It should revert with PrivacyPoolRelay_AnnouncementRequired before touching the keystore
 ├── When the keystore registration reverts
 │   └── It should bubble up the revert and not relay
 └── When registration succeeds
@@ -100,10 +104,19 @@ UnitPrivacyPoolRelay::relayAndAnnounce
 │   ├── It should call announcer announce with the announcement args
 │   ├── It should emit Relayed event
 │   └── It should relay the withdrawal to the stealth recipient
-└── When stealth address does not match recipient
-    ├── It should not call pool transact
-    ├── It should not call the announcer
-    └── It should revert with PrivacyPoolRelay_AnnouncementRecipientMismatch
+├── When stealth address does not match recipient
+│   ├── It should not call pool transact
+│   ├── It should not call the announcer
+│   └── It should revert with PrivacyPoolRelay_AnnouncementRecipientMismatch
+├── When data commits to the announcement
+│   ├── It should call pool transact
+│   └── It should call announcer announce with the committed announcement
+├── When data commits to a different announcement
+│   ├── It should not call pool transact
+│   ├── It should not call the announcer
+│   └── It should revert with PrivacyPoolRelay_AnnouncementNotBound
+└── When data length is neither plain nor bound
+    └── It should revert with PrivacyPoolRelay_AnnouncementRequired
 
 UnitPrivacyPoolRelay::receive
 ├── When sender is not pool
