@@ -40,10 +40,9 @@ import {
     assertNoSwapExecutor,
     assertFeeCommitmentLive,
     assertLifiBudget,
-    lifiBudgetViolation,
     AssetNotSupported,
     bigintToHex,
-    composeExecutorSwapThenCall,
+    composeExecutorExactInSwapThenCall,
     DepositBelowMinimum,
     DepositTargetMismatch,
     DustRescueRecipientConflict,
@@ -52,8 +51,9 @@ import {
     LiFiDepositTargetNotFound,
     NativeSwapDepositUnavailable,
     notifyBroadcast,
+    quoteExecutorExactIn,
     RelayFeeExceedsMax,
-    SWAP_DUST_TOLERANCE_BPS,
+    ReshieldQuoteMoved,
     SwapQuoteMismatch,
     SwapRouteUnavailable,
     UnallowedLiFiAddress,
@@ -74,14 +74,53 @@ import {
 const DEPOSIT_CALL_GAS_LIMIT = "800000";
 
 /**
- * Room (bps of the net swap budget) the estimate leaves between the executor route's input and the
- * budget, so the re-quote at prepare can move a little and still pass assertLifiBudget.
+ * How far under the executor swap's guaranteed output (`toAmountMin`) the deposit is sized, in
+ * bps: room for the re-quote at prepare to come in a little lower and still cover the proven
+ * deposit. Every bps here is output swept as dust, so it is tight, and wider for a pair whose
+ * price moves between estimate and prepare. Never below one token unit.
  */
-const EXECUTOR_ROUTE_HEADROOM_BPS = 15n;
-/** Where a rescale aims the route input: inside the headroom, far inside the dust tolerance. */
-const EXECUTOR_ROUTE_TARGET_BPS = 30n;
-/** Exact-output quotes the estimate may spend fitting the deposit to the budget. */
-const EXECUTOR_ROUTE_MAX_ROUNDS = 4;
+const RESHIELD_STABLE_DEPOSIT_MARGIN_BPS = 2n;
+const RESHIELD_VOLATILE_DEPOSIT_MARGIN_BPS = 10n;
+/**
+ * Headroom over the preliminary relayer fee (bps OF THE FEE) the executor swap leaves unswapped,
+ * so the committed fee — re-priced when it is signed, after the swap input is frozen in the
+ * calldata — can rise this much and the frozen input still fits the committed net.
+ */
+const RESHIELD_FEE_HEADROOM_BPS = 2_500n;
+/**
+ * Prepare refuses an executor swap whose expected output exceeds the deposit by more than its
+ * slippage plus the sizing margin plus this many bps: the price improved since the estimate and
+ * the surplus would be swept as dust, so the caller re-estimates for a bigger deposit instead.
+ * Wider for a volatile pair, whose price moves this much in the time it takes to prove the
+ * deposit (mainnet ETH->USDC moved ~6 bps between back-to-back quotes on a fork, 2026-11-23):
+ * a tight bound there would only turn ordinary price moves into re-prove loops.
+ */
+const RESHIELD_STABLE_SURPLUS_TOLERANCE_BPS = 5n;
+const RESHIELD_VOLATILE_SURPLUS_TOLERANCE_BPS = 30n;
+
+/** The sizing margin of {@link RESHIELD_STABLE_DEPOSIT_MARGIN_BPS} for a pair. */
+function depositMarginBps(stable: boolean): bigint {
+    return stable ? RESHIELD_STABLE_DEPOSIT_MARGIN_BPS : RESHIELD_VOLATILE_DEPOSIT_MARGIN_BPS;
+}
+
+/** The deposit budget for an executor swap guaranteeing `minOutput`: less the margin, ≥ 1 unit. */
+function depositBudgetFor(minOutput: bigint, stable: boolean): bigint {
+    const margin = (minOutput * depositMarginBps(stable)) / 10_000n;
+    return minOutput - (margin > 1n ? margin : 1n);
+}
+
+/**
+ * Cut (bps of the plain quote's min output) the estimate takes off the deposit when the chain has
+ * no executor fallback: prepare's contract-calls quote may need more input than the plain quote
+ * for the same output, and without the fallback assertLifiBudget would refuse it. Never applied
+ * when the executor route is composable: that route is sized from its own exact-input quote.
+ */
+const CONTRACT_CALLS_DIVERGENCE_BUFFER_BPS = 100n;
+
+/** A caller's slippage (0-1) in bps for the executor swap, or undefined to use its default. */
+function slippageToBps(slippage: number | undefined): bigint | undefined {
+    return slippage === undefined ? undefined : BigInt(Math.round(slippage * 10_000));
+}
 
 /**
  * Orchestrates the reshield (withdraw + swap + deposit) flow via a relayer, generic over the
@@ -157,7 +196,8 @@ export class PoolSessionReshield<
      * @throws {AssetNotSupported} When the output token is not enabled on the Entrypoint.
      * @throws {RelayFeeExceedsMax} When the relayer fee exceeds the Entrypoint maxRelayFee.
      * @throws {DepositBelowMinimum} When the computed note value is below the Entrypoint minimum.
-     * @throws {SwapRouteUnavailable} When the executor route prepare builds has no quote, or no deposit size fits the net budget.
+     * @throws {InvalidTransactParams} When the fee and its headroom leave no executor swap input.
+     * @throws {SwapRouteUnavailable} When the aggregator has no exact-input route for the executor swap.
      * @throws {SwapQuoteMismatch} When the aggregator quote routes different tokens/chains than requested.
      */
     async estimateReshieldAmount(
@@ -189,7 +229,8 @@ export class PoolSessionReshield<
             throw new AssetNotSupported(String(outputToken));
         }
 
-        // 1. Preliminary relayer quote (no commitment) → fee amount
+        // 1. Preliminary relayer quote (no commitment) → fee amount. The route deposits back into
+        //    the pool (through the share's PPRouter for a yield output): the relayer prices that gas.
         const prelimQuote = await this.relayerInteractor.getSwapQuote(relayerInfo, {
             asset: tokenId,
             amount: BigInt(amount).toString(),
@@ -198,6 +239,9 @@ export class PoolSessionReshield<
             minOutputAmount: "0",
             dustRecipient: effectiveDustRecipient,
             commit: false,
+            // Same count on every quote of the flow (committed fee ≤ preliminary + buffer).
+            inputs: params.inputCommitments?.length,
+            deposit: yieldTarget ? "yield" : "pool",
         });
 
         this.assertFeeWithinBounds(prelimQuote.feeAmount, amount, inputConfig.maxRelayFee);
@@ -225,29 +269,6 @@ export class PoolSessionReshield<
         }
         const netSwapAmount = wrapper ? await previewRedeemNet(wrapper, netShares) : netShares;
 
-        // 2. DEX swap quote for estimated output
-        const swapEstimate = await this.swapQuoteProvider.getSwapQuote({
-            fromChainId: relayerInfo.chainId,
-            toChainId: relayerInfo.chainId,
-            fromToken: swapInputToken,
-            toToken: swapOutputToken,
-            fromAddress: relaySwapsAddress,
-            amount: netSwapAmount.toString(),
-            amountType: "from",
-            slippage,
-        });
-
-        this.assertSwapQuoteMatchesRequest(swapEstimate, {
-            fromToken: swapInputToken,
-            toToken: swapOutputToken,
-            fromChainId: relayerInfo.chainId,
-            toChainId: relayerInfo.chainId,
-        });
-
-        // 3. Work backwards from estimated min output to get note value.
-        //    Apply 1% safety buffer: contractCalls quotes may need more input
-        //    than simple swap quotes for the same output (different routing/fees).
-        const estimatedMinOutput = BigInt(swapEstimate.toAmountMin);
         const bps = BigInt(outputConfig.vettingFeeBPS);
         const sizeFor = async (budget: bigint) => {
             const noteValue = yieldTarget
@@ -259,23 +280,50 @@ export class PoolSessionReshield<
             const totalDepositCost = yieldTarget ? budget : noteValue + vettingFee;
             return { noteValue, vettingFee, totalDepositCost };
         };
-        let sized = await sizeFor((estimatedMinOutput * 99n) / 100n);
 
-        // 4. When prepare will build the route through the swap executor, the plain quote above
-        //    only seeds the size: the input the transaction really pulls is the composed
-        //    exact-output swap's `fromAmount` for `totalDepositCost`. Ask that same question and
-        //    rescale until it fits the net budget (and its dust tolerance), so prepare's
-        //    assertLifiBudget holds for the same inputs.
+        // 2. Swap quote the deposit is sized from.
+        //    Executor route: ONE exact-input quote for the whole swap input prepare will spend
+        //    (the net after the fee plus its headroom), and the deposit is its guaranteed output
+        //    less a per-pair margin. Everything is swapped, so the only leftover is what the swap
+        //    delivers above that guarantee (~the slippage) plus the margin.
+        //    Otherwise (contract-calls route): the plain quote's min output, less
+        //    CONTRACT_CALLS_DIVERGENCE_BUFFER_BPS, since that route may need more input for the
+        //    same output and prepare has nothing to fall back to.
+        let swapEstimate: SwapQuoteResult<TAddress>;
+        let sized: Awaited<ReturnType<typeof sizeFor>>;
         if (this.composesExecutorRoute(swapInputToken, swapOutputToken)) {
-            sized = await this.fitDepositToExecutorRoute({
-                netSwapAmount,
-                swapInputToken,
-                swapOutputToken,
-                relaySwapsAddress,
-                initial: sized,
-                initialBudget: (estimatedMinOutput * 99n) / 100n,
-                sizeFor,
+            const swapInput = await this.executorSwapInput(BigInt(amount), feeAmount, wrapper);
+            const exactIn = await quoteExecutorExactIn(
+                this.executorCallContext(relaySwapsAddress),
+                this.unavailableOnQuoteError(swapInputToken, swapOutputToken),
+                {
+                    inputToken: swapInputToken,
+                    outputToken: swapOutputToken,
+                    inputAmount: swapInput,
+                    slippageBps: slippageToBps(slippage),
+                },
+            );
+            swapEstimate = exactIn.quote;
+            sized = await sizeFor(depositBudgetFor(BigInt(swapEstimate.toAmountMin), exactIn.stable));
+        } else {
+            swapEstimate = await this.swapQuoteProvider.getSwapQuote({
+                fromChainId: relayerInfo.chainId,
+                toChainId: relayerInfo.chainId,
+                fromToken: swapInputToken,
+                toToken: swapOutputToken,
+                fromAddress: relaySwapsAddress,
+                amount: netSwapAmount.toString(),
+                amountType: "from",
+                slippage,
             });
+            this.assertSwapQuoteMatchesRequest(swapEstimate, {
+                fromToken: swapInputToken,
+                toToken: swapOutputToken,
+                fromChainId: relayerInfo.chainId,
+                toChainId: relayerInfo.chainId,
+            });
+            const minOutput = BigInt(swapEstimate.toAmountMin);
+            sized = await sizeFor((minOutput * (10_000n - CONTRACT_CALLS_DIVERGENCE_BUFFER_BPS)) / 10_000n);
         }
         const { noteValue, vettingFee, totalDepositCost } = sized;
 
@@ -305,6 +353,8 @@ export class PoolSessionReshield<
      * @throws {AssetNotSupported} When the output token is not enabled on the Entrypoint.
      * @throws {DepositBelowMinimum} When the deposit note value is below the Entrypoint minimum.
      * @throws {RelayFeeExceedsMax} When the relayer fee exceeds the Entrypoint maxRelayFee.
+     * @throws {ReshieldQuoteMoved} When the executor swap's fresh quote no longer fits the proven deposit (re-estimate and re-prove).
+     * @throws {SwapRouteUnavailable} When the aggregator has no exact-input route for the executor swap.
      * @throws {SwapQuoteMismatch} When the aggregator quote routes different tokens/chains than requested.
      * @throws {DustRescueRecipientConflict} When an explicit dustRecipient conflicts with a dustRescue opt-in.
      * @throws {LiFiDepositCalldataNotFound} If the deposit proof calldata is not found verbatim in transactionData.
@@ -359,6 +409,9 @@ export class PoolSessionReshield<
         ) {
             throw new DepositTargetMismatch(String(depositResult.depositTx.to), String(entrypointAddress));
         }
+        // The deposit the route runs inside the aggregator call, priced by the relayer on both the
+        // preliminary and the committed quote.
+        const reshieldDeposit = routerTarget ? "yield" : "pool";
 
         // Pre-flight 2: the deposited token must be accepted by the Entrypoint,
         // the note must clear the minimum, and totalDepositCost must match the
@@ -443,7 +496,8 @@ export class PoolSessionReshield<
                 `native deposit value ${nativeDepositValue} does not match totalDepositCost ${BigInt(totalDepositCost)}`,
             );
         }
-        if (!nativeEntrypointDeposit && !this.swapAndDepositQuoteProvider) {
+        const canCompose = this.composesExecutorRoute(swapInputToken, swapOutputToken);
+        if (!canCompose && !this.swapAndDepositQuoteProvider) {
             throw new InvalidTransactParams(
                 "swapAndDepositQuoteProvider must be configured to use prepareReshieldQuote()",
             );
@@ -461,51 +515,50 @@ export class PoolSessionReshield<
                 minOutputAmount: "0",
                 dustRecipient: effectiveDustRecipient,
                 commit: false,
+                // Same count on every quote of the flow (committed fee ≤ preliminary + buffer).
+                inputs: params.inputCommitments?.length,
+                deposit: reshieldDeposit,
             }));
-        const composeArgs = {
-            swapInputToken,
-            swapOutputToken,
-            depositTo: depositResult.depositTx.to,
-            depositData: depositResult.depositTx.data,
-            depositValue: nativeDepositValue,
-            totalDepositCost: BigInt(totalDepositCost),
-            relaySwapsAddress,
-        };
-        const canCompose = this.composesExecutorRoute(swapInputToken, swapOutputToken);
-
-        // 1. Get aggregator contractCalls quote (swap + deposit atomically)
-        const nativeComposed = nativeEntrypointDeposit
-            ? await this.composeExecutorQuote(undefined, composeArgs)
-            : undefined;
-        let executorCall: ReshieldExecutorCall | undefined = nativeComposed?.executorCall;
+        // 1. The swap-then-deposit route. Executor route (what estimateReshieldAmount sized the
+        //    deposit against): the session composes it itself, an exact-input swap of the whole
+        //    swap input into the executor, then the deposit handed exactly its cost, leftovers back
+        //    to RelaySwaps (swept to the dust recipient by the contract's delta sweep). Otherwise
+        //    the aggregator's contract-calls quote embeds the deposit.
+        let executorCall: ReshieldExecutorCall | undefined;
         let lifiQuote: SwapAndDepositQuoteResult<TAddress>;
-        if (nativeComposed) {
-            lifiQuote = nativeComposed.quote;
+        if (canCompose) {
+            const prelim = await prelimQuoteOnce();
+            this.assertFeeWithinBounds(prelim.feeAmount, amount, inputConfig.maxRelayFee);
+            ({ quote: lifiQuote, executorCall } = await this.composeExecutorQuote({
+                swapInputToken,
+                swapOutputToken,
+                swapInput: await this.executorSwapInput(BigInt(amount), BigInt(prelim.feeAmount), wrapper),
+                depositTo: depositResult.depositTx.to,
+                depositData: depositResult.depositTx.data,
+                depositValue: nativeDepositValue,
+                totalDepositCost: BigInt(totalDepositCost),
+                relaySwapsAddress,
+                slippageBps: slippageToBps(slippage),
+            }));
         } else {
-            try {
-                lifiQuote = await this.swapAndDepositQuoteProvider!.getSwapAndDepositQuote({
-                    fromChainId: relayerInfo.chainId,
-                    toChainId: relayerInfo.chainId,
-                    fromToken: swapInputToken,
-                    toToken: swapOutputToken,
-                    fromAddress: relaySwapsAddress,
-                    depositAmount: totalDepositCost,
-                    depositCalldata: depositResult.depositTx.data,
-                    poolAddress: depositResult.depositTx.to,
-                    slippage,
-                    depositGasLimit: DEPOSIT_CALL_GAS_LIMIT,
-                });
-            } catch (error) {
-                // No contract-calls route (e.g. LiFi 404 "Unable to find quote to match expected
-                // output") while the plain exact-output swap exists: the session's own executor
-                // composition is the route estimateReshieldAmount sized this deposit against.
-                if (!canCompose) throw error;
-                this.logger?.info("No contract-calls route; composing the executor swap-then-deposit", {
-                    swapInputToken,
-                    swapOutputToken,
-                    error: error instanceof Error ? error.message : String(error),
-                });
-                ({ quote: lifiQuote, executorCall } = await this.composeExecutorQuote(undefined, composeArgs));
+            lifiQuote = await this.swapAndDepositQuoteProvider!.getSwapAndDepositQuote({
+                fromChainId: relayerInfo.chainId,
+                toChainId: relayerInfo.chainId,
+                fromToken: swapInputToken,
+                toToken: swapOutputToken,
+                fromAddress: relaySwapsAddress,
+                depositAmount: totalDepositCost,
+                depositCalldata: depositResult.depositTx.data,
+                poolAddress: depositResult.depositTx.to,
+                slippage,
+                depositGasLimit: DEPOSIT_CALL_GAS_LIMIT,
+            });
+            // The aggregator routes a swap-then-deposit through its own executor, a transaction
+            // the session never signs (the executor runs arbitrary calls) and cannot compose here.
+            if (this.isConfiguredExecutor(lifiQuote.transactionTo)) {
+                throw new InvalidTransactParams(
+                    "cannot compose the executor swap-and-deposit: no swap quote provider or native sentinel configured",
+                );
             }
         }
 
@@ -515,33 +568,6 @@ export class PoolSessionReshield<
             fromChainId: relayerInfo.chainId,
             toChainId: relayerInfo.chainId,
         });
-
-        // 1b. The aggregator routes a swap-then-deposit through its own executor, a transaction
-        //     the session never signs (the executor runs arbitrary calls). With the executor
-        //     configured, throw that quote away whole and compose the call ourselves: an ordinary
-        //     swap paid to the executor, then the deposit, leftovers back to RelaySwaps (swept to
-        //     the dust recipient by the contract's delta sweep). Unconfigured: refused below.
-        if (!executorCall && this.isConfiguredExecutor(lifiQuote.transactionTo)) {
-            this.logger?.info("Swap-and-deposit quote targets the swap executor; composing it instead", {
-                swapInputToken,
-                swapOutputToken,
-            });
-            ({ quote: lifiQuote, executorCall } = await this.composeExecutorQuote(lifiQuote, composeArgs));
-        } else if (!executorCall && canCompose) {
-            // 1c. The aggregator's own route would fail assertLifiBudget (input above the net budget,
-            //     or leftover above the dust tolerance), while
-            //     the estimate sized the deposit against the composed executor route: use that.
-            const prelim = await prelimQuoteOnce();
-            this.assertFeeWithinBounds(prelim.feeAmount, amount, inputConfig.maxRelayFee);
-            const net = await netUnderlyingFor(BigInt(prelim.feeAmount));
-            if (lifiBudgetViolation(BigInt(lifiQuote.fromAmount), net)) {
-                this.logger?.info("Contract-calls route breaks the net budget or dust tolerance; composing the executor swap-then-deposit", {
-                    swapInputToken,
-                    swapOutputToken,
-                });
-                ({ quote: lifiQuote, executorCall } = await this.composeExecutorQuote(lifiQuote, composeArgs));
-            }
-        }
 
         await this.swapChainAdapter.assertRoutingLayoutMatches(relaySwapsAddress, this.chainId);
         await this.assertLiFiAddressAllowed(lifiQuote.transactionTo, "transactionTo", relaySwapsAddress);
@@ -606,6 +632,10 @@ export class PoolSessionReshield<
             approvalAddress: lifiQuote.approvalAddress,
             dustRecipient: effectiveDustRecipient,
             commit: true,
+            // Same count on every quote of the flow (committed fee ≤ preliminary + buffer).
+            inputs: params.inputCommitments?.length,
+            // Same deposit as the preliminary quote: the committed fee may not exceed it + buffer.
+            deposit: reshieldDeposit,
             // Bind the dustRescue opt-in into the commitment the relayer signs here, so
             // relayReshield's later relaySwap call (which decodes dustRescue back off this
             // same committed routing) can't diverge from what was actually priced.
@@ -870,95 +900,55 @@ export class PoolSessionReshield<
     }
 
     /**
-     * The input the composed executor swap pulls to deliver `totalDepositCost`: the very
-     * exact-output quote {@link composeExecutorQuote} asks at prepare (same tokens, executor,
-     * slippage and grossed-up target). Only the deposit call bytes differ, and those never leave
-     * the session (they are encoded locally, not sent to the aggregator).
+     * The exact input the executor swap spends: the net left after the preliminary fee plus
+     * {@link RESHIELD_FEE_HEADROOM_BPS} of it, redeemed to the underlying for a yield share (less
+     * 1 wei, so a rounding difference between `previewRedeem` and the redeem cannot leave the swap
+     * short of its own input). The same figure at estimate and at prepare, for the same fee.
      *
-     * @throws {SwapRouteUnavailable} When the aggregator has no route for that output.
+     * @throws {InvalidTransactParams} When the fee and its headroom leave nothing to swap.
      */
-    private async executorRouteInput(
-        swapInputToken: TAddress,
-        swapOutputToken: TAddress,
-        totalDepositCost: bigint,
-        relaySwapsAddress: TAddress,
+    private async executorSwapInput(
+        amount: bigint,
+        feeAmount: bigint,
+        wrapper: YieldSwapWrapper<TAddress> | undefined,
     ): Promise<bigint> {
-        const provider = this.swapQuoteProvider!;
-        const unavailable = (reason: string): SwapRouteUnavailable =>
-            new SwapRouteUnavailable(String(swapInputToken), String(swapOutputToken), this.chainId, reason);
-        const nativeOutput = this.swapChainAdapter.isSameToken(swapOutputToken, this.nativeAssetAddress!);
-        const composed = await composeExecutorSwapThenCall(
-            this.executorCallContext(relaySwapsAddress),
-            {
-                getSwapQuote: async (req) => {
-                    try {
-                        return await provider.getSwapQuote(req);
-                    } catch (error) {
-                        throw unavailable(error instanceof Error ? error.message : String(error));
-                    }
+        const feeWithHeadroom = feeAmount + (feeAmount * RESHIELD_FEE_HEADROOM_BPS) / 10_000n;
+        const netShares = amount - feeWithHeadroom;
+        const input = netShares > 0n
+            ? wrapper
+                ? (await previewRedeemNet(wrapper, netShares)) - 1n
+                : netShares
+            : 0n;
+        if (input <= 0n) {
+            throw new InvalidTransactParams(
+                `the relayer fee ${feeAmount} (plus its headroom) leaves no swap input from ${amount}`,
+                {
+                    code: "swapInputNonPositive",
+                    side: "spent",
+                    values: { amount, fee: feeAmount, feeWithHeadroom },
                 },
-            } as ISwapQuoteProvider<TAddress>,
-            {
-                inputToken: swapInputToken,
-                outputToken: swapOutputToken,
-                callTarget: this.entrypointInteractor.getAddress(),
-                callData: "0x" as Hex,
-                depositValue: nativeOutput ? totalDepositCost : 0n,
-                totalDepositCost,
-                receiver: relaySwapsAddress,
-            },
-            (reason) => {
-                throw unavailable(reason);
-            },
-        );
-        return composed.inputAmount;
+            );
+        }
+        return input;
     }
 
-    /**
-     * Rescales a deposit until the composed executor route's input fits the net swap budget,
-     * leaving {@link EXECUTOR_ROUTE_HEADROOM_BPS} for the quote to move before prepare, and stays
-     * inside the dust tolerance prepare enforces. Each round scales the funding budget by
-     * `goal / required` (the route is near-linear at these sizes), so it settles in a round or two.
-     *
-     * @throws {SwapRouteUnavailable} When the route is refused or no size converges.
-     */
-    private async fitDepositToExecutorRoute<S extends { totalDepositCost: bigint }>(args: {
-        netSwapAmount: bigint;
-        swapInputToken: TAddress;
-        swapOutputToken: TAddress;
-        relaySwapsAddress: TAddress;
-        initial: S;
-        initialBudget: bigint;
-        sizeFor: (budget: bigint) => Promise<S>;
-    }): Promise<S> {
-        const net = args.netSwapAmount;
-        const ceiling = (net * (10_000n - EXECUTOR_ROUTE_HEADROOM_BPS)) / 10_000n;
-        const floor = (net * (10_000n - SWAP_DUST_TOLERANCE_BPS)) / 10_000n;
-        const goal = (net * (10_000n - EXECUTOR_ROUTE_TARGET_BPS)) / 10_000n;
-        let sized = args.initial;
-        let budget = args.initialBudget;
-        for (let round = 0; round < EXECUTOR_ROUTE_MAX_ROUNDS; round++) {
-            const required = await this.executorRouteInput(
-                args.swapInputToken,
-                args.swapOutputToken,
-                sized.totalDepositCost,
-                args.relaySwapsAddress,
-            );
-            if (required <= ceiling && required >= floor) {
-                return sized;
-            }
-            if (required === 0n) break;
-            const next = (budget * goal) / required;
-            if (next === budget || next === 0n) break;
-            budget = next;
-            sized = await args.sizeFor(budget);
-        }
-        throw new SwapRouteUnavailable(
-            String(args.swapInputToken),
-            String(args.swapOutputToken),
-            this.chainId,
-            `no deposit size fits the net swap budget ${net} after ${EXECUTOR_ROUTE_MAX_ROUNDS} quotes`,
-        );
+    /** The session's swap quote provider, refusing an unroutable pair as {@link SwapRouteUnavailable}. */
+    private unavailableOnQuoteError(swapInputToken: TAddress, swapOutputToken: TAddress): ISwapQuoteProvider<TAddress> {
+        const provider = this.swapQuoteProvider!;
+        return {
+            getSwapQuote: async (req) => {
+                try {
+                    return await provider.getSwapQuote(req);
+                } catch (error) {
+                    throw new SwapRouteUnavailable(
+                        String(swapInputToken),
+                        String(swapOutputToken),
+                        this.chainId,
+                        error instanceof Error ? error.message : String(error),
+                    );
+                }
+            },
+        } as ISwapQuoteProvider<TAddress>;
     }
 
     /** The configured yield-share deposit target whose share is `outputToken`, if any. */
@@ -974,33 +964,35 @@ export class PoolSessionReshield<
     }
 
     /**
-     * Replaces an aggregator quote that targets the swap executor with the session's own
-     * executor call, built by the shared {@link composeExecutorSwapThenCall}: an ordinary exact-out
-     * swap of the input into the token the deposit needs, paid to the executor and used unchanged,
-     * then the deposit call handed exactly what it consumes. Leftovers go to RelaySwaps, whose
-     * delta sweep sends them to the dust recipient. Nothing from the replaced quote is kept except
-     * its echo fields, so nothing the aggregator put in its own executor payload can reach the
-     * transaction. Also returns the exact input amount and call value composed, which prepare and
-     * relay pin.
+     * The session's own executor call, built by the shared
+     * {@link composeExecutorExactInSwapThenCall}: an exact-input swap of the whole `swapInput` into
+     * the token the deposit needs, paid to the executor and used unchanged, then the deposit call
+     * handed exactly what it consumes. Leftovers go to RelaySwaps, whose delta sweep sends them to
+     * the dust recipient. The fresh quote must still fit the deposit proven from the estimate: its
+     * guaranteed output must cover the deposit, and its expected output may exceed it by no more
+     * than the slippage, the sizing margin and {@link RESHIELD_STABLE_SURPLUS_TOLERANCE_BPS} (wider
+     * for a volatile pair). Also returns
+     * the exact input amount and call value composed, which prepare and relay pin.
      *
      * @throws {InvalidTransactParams} When the session cannot compose (no swap quote provider or
-     *   native sentinel), the deposit call's value does not fit its output kind, the swap does
-     *   not pay the executor, or its guaranteed output is below what the deposit consumes.
+     *   native sentinel), the deposit call's value does not fit its output kind, or the swap does
+     *   not pay the executor.
+     * @throws {ReshieldQuoteMoved} When the fresh quote no longer fits the proven deposit.
+     * @throws {SwapRouteUnavailable} When the aggregator has no route for the swap.
      * @throws {SwapQuoteMismatch} When the swap quote routes different tokens or chains.
      * @throws {UnallowedLiFiAddress} When the swap's target or approval is not allowlisted.
      */
-    private async composeExecutorQuote(
-        replaced: SwapAndDepositQuoteResult<TAddress> | undefined,
-        args: {
-            swapInputToken: TAddress;
-            swapOutputToken: TAddress;
-            depositTo: TAddress;
-            depositData: Hex;
-            depositValue: bigint;
-            totalDepositCost: bigint;
-            relaySwapsAddress: TAddress;
-        },
-    ): Promise<{ quote: SwapAndDepositQuoteResult<TAddress>; executorCall: ReshieldExecutorCall }> {
+    private async composeExecutorQuote(args: {
+        swapInputToken: TAddress;
+        swapOutputToken: TAddress;
+        swapInput: bigint;
+        depositTo: TAddress;
+        depositData: Hex;
+        depositValue: bigint;
+        totalDepositCost: bigint;
+        relaySwapsAddress: TAddress;
+        slippageBps?: bigint;
+    }): Promise<{ quote: SwapAndDepositQuoteResult<TAddress>; executorCall: ReshieldExecutorCall }> {
         const executor = this.swapExecutor!;
         const refuse = (reason: string): never => {
             throw new InvalidTransactParams(`cannot compose the executor swap-and-deposit: ${reason}`);
@@ -1008,27 +1000,39 @@ export class PoolSessionReshield<
         if (!this.swapQuoteProvider || !this.nativeAssetAddress) {
             return refuse("no swap quote provider or native sentinel configured");
         }
-        const composed = await composeExecutorSwapThenCall(
+        const composed = await composeExecutorExactInSwapThenCall(
             this.executorCallContext(args.relaySwapsAddress),
-            this.swapQuoteProvider,
+            this.unavailableOnQuoteError(args.swapInputToken, args.swapOutputToken),
             {
                 inputToken: args.swapInputToken,
                 outputToken: args.swapOutputToken,
+                inputAmount: args.swapInput,
                 callTarget: args.depositTo,
                 callData: args.depositData,
                 depositValue: args.depositValue,
                 totalDepositCost: args.totalDepositCost,
                 receiver: args.relaySwapsAddress,
+                slippageBps: args.slippageBps,
             },
             refuse,
+            (guaranteed, callValue) => {
+                throw new ReshieldQuoteMoved("short", callValue.toString(), guaranteed.toString());
+            },
         );
+        const expectedOutput = BigInt(composed.quote.toAmount);
+        const surplusBps =
+            composed.slippageBps +
+            depositMarginBps(composed.stable) +
+            (composed.stable ? RESHIELD_STABLE_SURPLUS_TOLERANCE_BPS : RESHIELD_VOLATILE_SURPLUS_TOLERANCE_BPS);
+        if (expectedOutput - composed.callValue > (expectedOutput * surplusBps) / 10_000n) {
+            throw new ReshieldQuoteMoved("surplus", composed.callValue.toString(), expectedOutput.toString());
+        }
         return {
             quote: {
-                ...replaced,
-                fromTokenAddress: replaced?.fromTokenAddress ?? composed.quote.fromTokenAddress,
-                toTokenAddress: replaced?.toTokenAddress ?? composed.quote.toTokenAddress,
-                fromChainId: replaced?.fromChainId ?? composed.quote.fromChainId,
-                toChainId: replaced?.toChainId ?? composed.quote.toChainId,
+                fromTokenAddress: composed.quote.fromTokenAddress,
+                toTokenAddress: composed.quote.toTokenAddress,
+                fromChainId: composed.quote.fromChainId,
+                toChainId: composed.quote.toChainId,
                 fromAmount: composed.quote.fromAmount,
                 toAmount: composed.quote.toAmount,
                 transactionTo: executor.executor,

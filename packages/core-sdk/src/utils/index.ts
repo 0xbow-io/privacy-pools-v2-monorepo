@@ -23,6 +23,7 @@ export {
     settleTransferRelayerQuotes,
     settleWithdrawRelayerQuotes,
 } from "./RelayerQuotes.js";
+export { relayAndAwaitReceipt } from "./RelayedReceipt.js";
 export { relayerCapsFromDetails } from "./RelayerCaps.js";
 export { parseCID, verifyBytesAgainstCID } from "./IPFSContent.js";
 export { assertKeystoreRegistered, isKeystoreRegisteredOnChain } from "./KeystoreRegistration.js";
@@ -52,11 +53,19 @@ export {
 } from "./RecipientKeyResolver.js";
 export {
     assertExecutorCallMatches,
+    composeExecutorExactInSwapThenCall,
     composeExecutorSwapThenCall,
+    isStableSwapQuote,
+    quoteExecutorExactIn,
+    STABLE_EXECUTOR_SWAP_SLIPPAGE_BPS,
+    STABLE_TOKEN_SYMBOLS,
+    EXECUTOR_SWAP_MIN_SLIPPAGE_BPS,
     EXECUTOR_SWAP_OUTPUT_MARGIN_BPS,
     EXECUTOR_SWAP_SLIPPAGE_BPS,
+    executorSwapSlippageBps,
     type ComposedExecutorCall,
     type ExecutorCallContext,
     type ExecutorCallExpectations,
+    type ExecutorExactInQuote,
 } from "./SwapExecutorCall.js";
 export { notifyBroadcast } from "./BroadcastCallback.js";

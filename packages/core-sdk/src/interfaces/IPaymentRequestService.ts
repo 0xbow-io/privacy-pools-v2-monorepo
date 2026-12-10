@@ -1,4 +1,5 @@
 import type {
+    Address,
     GeneratePaymentRequestParams,
     Hex,
     PaymentRequestFulfillment,
@@ -13,9 +14,10 @@ import type {
  * Each request bundles N `(noteAddressHash, noteSecret)` slots, an ephemeral X25519
  * keypair, and a recipient-chosen `tag`. The full record (including `paymentPrivKey`)
  * is persisted via {@link IPaymentRequestStorageAdapter}; only the public-shareable
- * subset is returned to integrators.
+ * subset is returned to integrators. Generic over the chain's address type `TAddress`
+ * (defaults to EVM `Address`).
  */
-export interface IPaymentRequestService {
+export interface IPaymentRequestService<TAddress = Address> {
     /**
      * Generates a fresh payment request, persists it, and returns the full record.
      * Callers wanting the QR-shareable shape should derive it via `toPublicPaymentRequest`.
@@ -24,21 +26,21 @@ export interface IPaymentRequestService {
      * @returns The persisted request record.
      * @throws {PaymentRequestBaseError}
      */
-    generate(params: GeneratePaymentRequestParams): Promise<PaymentRequestRecord>;
+    generate(params: GeneratePaymentRequestParams<TAddress>): Promise<PaymentRequestRecord<TAddress>>;
 
     /**
      * Returns all stored payment requests, optionally filtered by status.
      * @param filter - Optional status filter.
      * @throws {PaymentRequestBaseError}
      */
-    list(filter?: { status?: PaymentRequestStatus }): Promise<PaymentRequestRecord[]>;
+    list(filter?: { status?: PaymentRequestStatus }): Promise<PaymentRequestRecord<TAddress>[]>;
 
     /**
      * Returns all OPEN payment requests. Equivalent to `list({ status: "OPEN" })`.
      * A display/UX convenience — NOT the discovery scan set (see {@link getScannableRequests}).
      * @throws {PaymentRequestBaseError}
      */
-    getOpenRequests(): Promise<PaymentRequestRecord[]>;
+    getOpenRequests(): Promise<PaymentRequestRecord<TAddress>[]>;
 
     /**
      * Returns the requests note discovery must scan: every live request regardless of
@@ -49,7 +51,7 @@ export interface IPaymentRequestService {
      * deadline stays discoverable to a recipient who scans after it.
      * @throws {PaymentRequestBaseError}
      */
-    getScannableRequests(): Promise<PaymentRequestRecord[]>;
+    getScannableRequests(): Promise<PaymentRequestRecord<TAddress>[]>;
 
     /**
      * Retires every request whose deadline is at or below `coveredThroughMs` from the scan
@@ -116,7 +118,7 @@ export interface IPaymentRequestService {
      * @returns The serialized request records.
      * @throws {PaymentRequestBaseError}
      */
-    exportState(): SerializedPaymentRequestRecord[];
+    exportState(): SerializedPaymentRequestRecord<TAddress>[];
 
     /**
      * Replaces all in-memory requests with the supplied snapshot and persists it.
@@ -124,5 +126,5 @@ export interface IPaymentRequestService {
      * @param records - Snapshot previously produced by `exportState`.
      * @throws {PaymentRequestBaseError}
      */
-    importState(records: SerializedPaymentRequestRecord[]): Promise<void>;
+    importState(records: SerializedPaymentRequestRecord<TAddress>[]): Promise<void>;
 }

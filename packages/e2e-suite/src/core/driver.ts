@@ -96,11 +96,24 @@ export interface RelayedSessionOptions {
     httpClient?: IHTTPClient;
 }
 
+/** A session plus the transaction hashes it has asked its RPC about so far. */
+export interface ObservedSession {
+    readonly session: ConformanceSession;
+    /** Every hash passed to the session's RPC so far, in call order. */
+    lookedUpHashes(): readonly string[];
+}
+
 export interface SessionFactory {
     /** A session that submits its own transactions (no relayer). */
     selfSubmit(actor: E2EActor): Promise<ConformanceSession>;
     /** A self-submit session whose chain RPC is unreachable — for "the environment misbehaves" rungs. */
     selfSubmitWithUnreachableRpc(actor: E2EActor): Promise<ConformanceSession>;
+    /**
+     * A self-submit session whose note state persists to file storage in `dirPath` (the builder's
+     * `persistentStorage: { type: "file" }`). Sessions for the same actor and directory share it: a
+     * later one loads what an earlier one saved when it is built.
+     */
+    persisted(actor: E2EActor, dirPath: string): Promise<ConformanceSession>;
 }
 
 /**
@@ -122,6 +135,12 @@ export interface ChainE2EDriver {
      * from the account being asserted on, so exact-balance checks would be flaky.
      */
     readonly feeCeiling: bigint;
+    /**
+     * The native balance of an account that can no longer pay a fee — what `drainNative` leaves
+     * and an unfunded actor starts with: 0 on EVM, the base reserve on Stellar (an account there
+     * cannot exist with less).
+     */
+    readonly drainedNativeBalance: bigint;
     /** Admin client for the mock ASP the sessions are pointed at (approve / revoke / faults). */
     readonly asp: AspAdminClient;
     readonly sessions: SessionFactory;
@@ -207,18 +226,19 @@ export interface CapabilityMembers {
          */
         sendUnrelatedTransaction(actor: E2EActor): Promise<Hex>;
     };
+    privateRelayConfirmation: {
+        /**
+         * A session wired to the live relayer (as `relayedSession` builds it) whose RPC records every
+         * transaction hash the session asks it about — receipt lookups included.
+         */
+        observedRelayedSession(actor: E2EActor): Promise<ObservedSession>;
+    };
     registerAndWithdraw: {
         /**
          * Whether a prepared relayed-registration message really carries `actor`'s own signature over the
          * chain's registration payload (EIP-712 on EVM).
          */
         verifyRelayedRegistration(prepared: unknown, actor: E2EActor): Promise<boolean>;
-        /**
-         * The native balance of an account that can no longer pay a fee — what `drainNative` leaves
-         * and an unfunded actor starts with: 0 on EVM, the base reserve on Stellar (an account there
-         * cannot exist with less).
-         */
-        readonly drainedNativeBalance: bigint;
     };
     keyRotation: {
         /** Protocol keys of a `signed` actor at a given revocable-key rotation index. */

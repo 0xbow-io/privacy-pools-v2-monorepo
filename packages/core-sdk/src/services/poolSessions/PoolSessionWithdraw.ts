@@ -11,6 +11,7 @@ import type {
     IPoolSessionKeystore,
     IPoolSessionWithdraw,
     IPreparedTxVerifier,
+    IRelayedTxConfirmer,
     IRelayerInteractor,
     ITxReceiptWaiter,
     ITransactOrchestrator,
@@ -34,6 +35,7 @@ import {
     InvalidTransactParams,
     makeWithdrawParamsSchema,
     RegistrationDeadlineInPast,
+    relayAndAwaitReceipt,
     settleWithdrawRelayerQuotes,
 } from "../../internal.js";
 
@@ -67,6 +69,7 @@ export class PoolSessionWithdraw<
     private readonly keystore?: IPoolSessionKeystore;
     private readonly preparedTxVerifier: IPreparedTxVerifier<TTx, TAddress>;
     private readonly payoutRoutingCodec: IPayoutRoutingCodec<TAddress>;
+    private readonly relayedTxConfirmer?: IRelayedTxConfirmer<TLog>;
     private readonly withdrawParamsSchema: ReturnType<
         typeof makeWithdrawParamsSchema<TAddress & string>
     >;
@@ -82,6 +85,7 @@ export class PoolSessionWithdraw<
         this.keystore = config.keystore;
         this.preparedTxVerifier = config.preparedTxVerifier;
         this.payoutRoutingCodec = config.payoutRoutingCodec;
+        this.relayedTxConfirmer = config.relayedTxConfirmer;
         this.withdrawParamsSchema = makeWithdrawParamsSchema(
             config.addressSchema as ZodType<TAddress & string>,
             config.emptyAddress as TAddress & string,
@@ -116,6 +120,8 @@ export class PoolSessionWithdraw<
             recipientAddress,
             amount,
             extraGas,
+            validatedParams.data.inputCommitments.length,
+            this.core.previewOutputCount(validatedParams.data.inputCommitments, amount, false),
         );
 
         const amountOut = bigintToHex(BigInt(amount) + BigInt(feeAmount ?? "0x0"));
@@ -148,18 +154,15 @@ export class PoolSessionWithdraw<
         const { proof, notesData, changePendingNotes, spentNotes, spentNullifiers } =
             await this.buildGuardedWithdrawTransact(params, false);
 
-        const relayerResult = await this.relayerInteractor.relayWithdrawal(
-            selectedQuote.relayerInfo,
-            {
+        const txRecipt = await relayAndAwaitReceipt(this.receiptDeps(), spentNullifiers, () =>
+            this.relayerInteractor.relayWithdrawal(selectedQuote.relayerInfo, {
                 signedFeeCommitment: selectedQuote.quote.feeCommitment,
                 proof,
                 noteData: notesData,
                 inputNullifierNumber: spentNotes.length,
                 outputCommitmentNumber: changePendingNotes.length,
-            },
+            }),
         );
-
-        const txRecipt = await this.rpcInteractor.waitForTransactionReceipt(relayerResult);
 
         if (!txRecipt.status) return txRecipt;
 
@@ -282,19 +285,16 @@ export class PoolSessionWithdraw<
             signature,
         };
 
-        const relayerResult = await this.relayerInteractor.relayRegisterAndWithdrawal(
-            selectedQuote.relayerInfo,
-            {
+        const txReceipt = await relayAndAwaitReceipt(this.receiptDeps(), spentNullifiers, () =>
+            this.relayerInteractor.relayRegisterAndWithdrawal(selectedQuote.relayerInfo, {
                 signedFeeCommitment: selectedQuote.quote.feeCommitment,
                 proof,
                 noteData: notesData,
                 inputNullifierNumber: spentNotes.length,
                 outputCommitmentNumber: changePendingNotes.length,
                 registration,
-            },
+            }),
         );
-
-        const txReceipt = await this.rpcInteractor.waitForTransactionReceipt(relayerResult);
 
         if (!txReceipt.status) return txReceipt;
 
@@ -304,6 +304,11 @@ export class PoolSessionWithdraw<
         });
 
         return txReceipt;
+    }
+
+    /** What {@link relayAndAwaitReceipt} needs to confirm a relayed transaction. */
+    private receiptDeps() {
+        return { rpcInteractor: this.rpcInteractor, relayedTxConfirmer: this.relayedTxConfirmer };
     }
 
     /**
@@ -457,6 +462,9 @@ export class PoolSessionWithdraw<
         recipient: TAddress,
         amount: Hex,
         extraGas: boolean,
+        // The relayer prices gas per input and output note; under-quoting gets the relay refused.
+        inputs: number,
+        outputs: number,
     ): Promise<PrepareWithdrawRelayerQuotes<TAddress>[]> =>
         settleWithdrawRelayerQuotes(
             this.relayerInteractor,
@@ -466,6 +474,8 @@ export class PoolSessionWithdraw<
                 recipient,
                 extraGas,
                 amount: BigInt(amount).toString(),
+                inputs,
+                outputs,
             },
             this.logger,
         );

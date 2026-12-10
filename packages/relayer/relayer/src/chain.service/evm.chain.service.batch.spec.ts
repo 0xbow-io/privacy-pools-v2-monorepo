@@ -1,4 +1,5 @@
 import { Test, TestingModule } from "@nestjs/testing";
+import { DEFAULT_RELAY_GAS_BUDGETS } from "../quote/evm/relay_gas_budget";
 import { EVMChainService } from "./evm.chain.service";
 import { EvmConfigService } from "../config/evm/evm-config.service";
 import { createMockLoggerProvider } from "../test/mocks";
@@ -20,6 +21,7 @@ describe("EVM chain service — batch withdrawal commitment.", () => {
     const mockConfigService = {
         signerPrivateKey: jest.fn().mockReturnValue(FIRST_ANVIL_PKEY),
         relayGasCapMultiplier: jest.fn().mockReturnValue(3n),
+        relayGasBudgets: jest.fn().mockReturnValue(DEFAULT_RELAY_GAS_BUDGETS),
         chainConfig: jest.fn().mockReturnValue({ name: "anvil" }),
         nativeCurrency: jest.fn().mockReturnValue({ name: "Ether", symbol: "ETH", decimals: 18 }),
         rpcUrl: jest.fn().mockReturnValue("http://localhost:8545"),

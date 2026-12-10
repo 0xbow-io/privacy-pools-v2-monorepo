@@ -41,8 +41,23 @@ sends with an explicit `nonce`:
   Best-effort: if the latest-block base-fee read fails, it logs a `warn` and falls back to
   viem-picked fees (floor not applied) rather than failing the relay.
   Motivation: on 2026-09-30 Alchemy mainnet returned `eth_maxPriorityFeePerGas = 0x0`, and
-  zero-tip transactions got evicted. Quote pricing (`getGasPrice`) is unchanged, so with a
-  floor set the broadcast can cost slightly more than was quoted.
+  zero-tip transactions got evicted. Both quote pricing and the pre-broadcast fee check use
+  `expectedGasPrice` (`stuck-nonce.ts`): latest base fee + the same floored tip, or
+  `eth_gasPrice` on chains without a base fee. `EVMChainService.getGasPrice()` (every EVM
+  quote's `gasPrice`, cached 15s) returns it, so quotes include the floor (before 2026-11-19
+  they used bare `eth_gasPrice` and mainnet quotes ran ~19% below what broadcasts paid). The
+  fee check in `EVMChainService.writeWithGasCap` re-reads it at relay time (a failed base-fee
+  read throws and the relay is refused) and rejects with HTTP 400 (client must re-quote) when
+  the committed fee, valued in native wei, is below estimate × that price + fronted native
+  value. A fresh quote therefore passes unless gas prices rise between quote and relay, the
+  proof has more input or output notes than the quote declared (`inputs`, default 1; `outputs`,
+  default one more than the base shape per extra input — the 400 then asks for a re-quote with
+  `inputs: N, outputs: M`), a same-chain reshield was quoted without the swap quote's
+  `deposit` while its route deposits into the pool (the 400 then asks for a re-quote with
+  `deposit`), or the estimate exceeds the chain's gas budget for the action at the
+  proof's input and output counts (per-chain `gas_budget`, see `packages/relayer/CLAUDE.md` §4) —
+  then the 400 says the budget must be raised, since a re-quote for the same note counts prices
+  the same budget.
 
 `checkAndFixStuckNonce` (`packages/relayer/relayer/src/chain.service/stuck-nonce.ts`) closes
 this by tracking, per chain, the real broadcast time of every outstanding nonce and
@@ -215,6 +230,11 @@ id across the relayer) — is centralized in the shared `chainKey(chainType, id)
 
 | Version | Change |
 | --- | --- |
+| 1.4.3 | 2026-11-21 — Tip floor: new 400 cause, a same-chain reshield quoted without the swap quote's `deposit` (the re-quote hint names `deposit`). |
+| 1.4.2 | 2026-11-19 — Tip floor: the third 400 cause covers output notes too (`outputs`; the re-quote hint is `inputs: N, outputs: M`); the budget cause is per input and output count. |
+| 1.4.1 | 2026-11-19 — Tip floor: the fee check's 400 has a third cause — the proof spends more input notes than the quote declared (`inputs`); the budget cause is per input count. |
+| 1.4.0 | 2026-11-19 — Tip floor: the fee check's 400 has a second cause — estimate above the chain's per-chain gas budget (`gas_budget`), where a re-quote cannot help until the budget is raised. |
+| 1.3.0 | 2026-11-19 — Tip floor: the floored tip is no longer an unpriced overage — the new pre-broadcast fee check (`writeWithGasCap` → `expectedGasPrice` in `stuck-nonce.ts`) prices broadcasts at base fee + floored tip and refuses (400, re-quote) a relay whose committed fee doesn't cover it; unlike `resolveBroadcastFees`, a failed base-fee read there refuses the relay. Quote pricing (`EVMChainService.getGasPrice()`, cached 15s) now also returns `expectedGasPrice` instead of bare `eth_gasPrice`, so quotes include the floor. |
 | 1.2.0 | 2026-10-02 — `chainKey()` extracted to a shared helper (`src/config/chain-key.ts`), replacing this file's own local `chainKey`/`CHAIN_TYPE_TAG`; reused by `EvmChainConfigWrapper`'s `envKey()` and every other chain-id-keyed cache in the relayer (gas price, public clients, in-flight nullifiers, asset config) so the namespacing convention has one implementation instead of several independently-reinvented ones. |
 | 1.1.0 | 2026-09-30 — viem `nonceManager` removed: all broadcasts go through `EVMChainService.broadcast()` (per chain+signer lock, explicit nonce via `nextNonce`/`NONCE_LOCAL_TRUST_MS`, one retry on nonce conflicts, `MIN_PRIORITY_FEE_WEI` tip floor); periodic reconciler runs under the same lock; cancel records its nonce as the latest assignment (never lowering a still-trusted higher one) and respects the floor; base-fee read failure falls back to viem fees; per-process known gap. |
 | 1.0.0 | 2026-09-30 — Initial doc. Consolidates the reactive stuck-nonce detection/fix from PR #441 (previously undocumented beyond code comments) with the watermark-clearing bug fix, the per-nonce `outstandingNonces` map replacing the floor-only watermark, the periodic in-process reconciler, and the Cloud Scheduler-triggered backstop endpoint. |

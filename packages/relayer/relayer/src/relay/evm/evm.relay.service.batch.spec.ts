@@ -1,4 +1,5 @@
 import { Test, TestingModule } from "@nestjs/testing";
+import { EvmQuoteService } from "../../quote/evm/evm.quote.service";
 import { mock } from "jest-mock-extended";
 import { BadRequestException } from "@nestjs/common";
 import { getAddress } from "viem";
@@ -142,6 +143,8 @@ describe("EvmRelayService.batchWithdrawal — validation guards", () => {
                 { provide: DustRescuePricingService, useValue: mockDustRescuePricing },
                 { provide: DustRescueForwardingService, useValue: mockDustRescueForwarding },
                 { provide: YieldZapRegistry, useValue: mockYieldZapRegistry },
+                // Fee valued 1:1 in native wei (pre-broadcast fee check, EvmQuoteService.feeInNativeWei).
+                { provide: EvmQuoteService, useValue: { feeInNativeWei: jest.fn(async (_asset: string, fee: bigint) => fee) } },
             ],
         }).compile();
 
@@ -261,6 +264,8 @@ describe("EvmRelayService.batchWithdrawal — validation guards", () => {
         expect(payload.proofs).toHaveLength(2);
         expect(payload.noteData).toHaveLength(2);
         expect(payload.transactParams).toHaveLength(2);
+        // Pre-broadcast fee check: the summed item fees, valued in native wei (1:1 mock here).
+        expect(payload.committedFeeWei).toBe(30n);
 
         // transactParams are re-derived from the SIGNED routings (commitment.data),
         // each bound to the relay contract processor — NOT taken from client input.

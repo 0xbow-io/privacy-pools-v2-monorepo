@@ -29,7 +29,7 @@ export interface AccountExport<TAddress = Address> extends NoteManagerExport<TAd
     /** Chain id the export was produced for. */
     chainId?: number;
     /** Pending recipient-side payment requests, JSON-safe (Map as array-of-entries). */
-    paymentRequests?: SerializedPaymentRequestRecord[];
+    paymentRequests?: SerializedPaymentRequestRecord<TAddress>[];
 }
 
 /** Configuration for PoolSessionExport, generic over the chain's address type `TAddress`. */
@@ -43,7 +43,7 @@ export interface PoolSessionExportConfig<TAddress = Address> {
     /** Compares two `TAddress` values for equality (chain-specific canonicalization rules). */
     addressEqualityComparator: IAddressEqualityComparator<TAddress>;
     /** The PaymentRequestService to export/import pending requests from. */
-    paymentRequestService: IPaymentRequestService;
+    paymentRequestService: IPaymentRequestService<TAddress>;
     /** Owner stamped into the export envelope, checked on import, and required for received-note ownership. */
     ownerAddress: TAddress;
     /** Chain id stamped into the export envelope and checked on import. */

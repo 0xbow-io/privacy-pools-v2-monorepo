@@ -5,6 +5,7 @@ import { EvmChainId, EvmPrivateKey } from "./evm.types";
 import { RateProvider } from "../../rate_provider/rate_types";
 import { zNonNegativeBigInt } from "../../relayer.schemas";
 import { BPS, Wei } from "../../quote/evm/unit.types";
+import { SCALABLE_GAS_ACTIONS } from "../../quote/evm/relay_gas_budget";
 
 export const zEvmChainId = z
     .union([z.number(), z.string()])
@@ -106,6 +107,24 @@ export const zEvmSafeChainConfig = z.object({
     // limit. Stops a recipient whose receive() burns gas from making the relayer pay the
     // block limit for a fixed fee. Env override `RELAY_GAS_CAP_MULTIPLIER_EVM_<chainId>`.
     relay_gas_cap_multiplier: z.coerce.number().int().min(1).max(100).default(3),
+    // Per-chain gas budgets (relay_gas_budget.ts RelayGasBudgets). The defaults are
+    // calibrated on mainnet; a chain whose paths burn more gas scales them here instead of
+    // raising the global numbers, which would overcharge mainnet. No prod chain needs it as of
+    // 2026-11-19 (one-input gas measured ~equal on all 6 chains). Feeds the quoted fee, the broadcast cap and the strict
+    // fee check alike. `scale_bps` multiplies every scalable action (10000 = 1×, min 1×);
+    // `overrides` sets one action's gas exactly and beats the scale. Unknown actions fail
+    // boot. Env overrides `GAS_BUDGET_SCALE_BPS_EVM_<id>` and `GAS_BUDGET_OVERRIDES_EVM_<id>`
+    // (JSON object, e.g. {"yieldRelay":1650000}).
+    gas_budget: z
+        .object({
+            scale_bps: z.coerce.number().int().min(10_000).max(100_000).default(10_000),
+            overrides: z
+                .object(Object.fromEntries(SCALABLE_GAS_ACTIONS.map((a) => [a, zNonNegativeBigInt.optional()])))
+                .strict()
+                .default({}),
+        })
+        .strict()
+        .default({}),
     // Cross-chain-reshield dust rescue: the public address (Child 0, see
     // dust_collection_service_detailed_design.org §6) a caller should pass as
     // `dustRecipient` when opting into dustRescue on this destination chain. Optional —

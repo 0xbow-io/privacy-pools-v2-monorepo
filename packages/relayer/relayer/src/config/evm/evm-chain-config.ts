@@ -2,6 +2,7 @@ import { BadRequestException } from "@nestjs/common";
 import { privateKeyToAccount } from "viem/accounts";
 import { EvmAddress, EvmAssetConfig, EvmChainConfig, EvmPrivateKey } from "../types";
 import { Wei } from "../../quote/evm/unit.types";
+import { GasBudgetOverrides, RelayGasBudgets, ScalableGasAction } from "../../quote/evm/relay_gas_budget";
 import { chainKey } from "../chain-key";
 import { ChainType } from "../enums";
 
@@ -10,6 +11,8 @@ import { zEvmAddress, zEvmPrivateKey } from "./evm.config.schemas";
 import { zQuoteExpirationTimeMs } from "../common.schemas";
 
 export class EvmChainConfigWrapper {
+    private gasBudgets?: RelayGasBudgets;
+
     constructor(private readonly config: EvmChainConfig) {}
 
     get id() {
@@ -141,6 +144,35 @@ export class EvmChainConfigWrapper {
             throw new Error(`${key} must be an integer >= 1, got "${envVal ?? value}"`);
         }
         return BigInt(value);
+    }
+
+    /// Per-chain gas budgets (config `gas_budget`, see relay_gas_budget.ts RelayGasBudgets).
+    /// Env overrides `GAS_BUDGET_SCALE_BPS_EVM_<id>` (integer bps) and
+    /// `GAS_BUDGET_OVERRIDES_EVM_<id>` (JSON object, replaces the config overrides).
+    /// Built once and cached: config and env are fixed for the process lifetime.
+    relayGasBudgets(): RelayGasBudgets {
+        if (this.gasBudgets) return this.gasBudgets;
+        const scaleKey = this.envKey("GAS_BUDGET_SCALE_BPS");
+        const scaleEnv = process.env[scaleKey];
+        const scale = scaleEnv ? Number(scaleEnv) : this.config.gas_budget.scale_bps;
+        if (!Number.isInteger(scale)) throw new Error(`${scaleKey} must be an integer, got "${scaleEnv}"`);
+        const overridesKey = this.envKey("GAS_BUDGET_OVERRIDES");
+        const overridesEnv = process.env[overridesKey];
+        let overrides: Record<string, unknown> = this.config.gas_budget.overrides;
+        if (overridesEnv) {
+            try {
+                overrides = JSON.parse(overridesEnv) as Record<string, unknown>;
+            } catch {
+                throw new Error(`${overridesKey} must be a JSON object, got "${overridesEnv}"`);
+            }
+        }
+        const parsed: GasBudgetOverrides = {};
+        for (const [action, gas] of Object.entries(overrides)) {
+            if (gas === undefined) continue;
+            parsed[action as ScalableGasAction] = BigInt(gas as string | number | bigint);
+        }
+        this.gasBudgets = new RelayGasBudgets(BigInt(scale), parsed);
+        return this.gasBudgets;
     }
 
     dustRescueRecipientAddress(): EvmAddress | undefined {

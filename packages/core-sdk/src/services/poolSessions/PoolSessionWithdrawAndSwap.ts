@@ -176,6 +176,8 @@ export class PoolSessionWithdrawAndSwap<
             dustRecipient: effectiveDustRecipient,
             extraGas: extraGas ?? false,
             commit: false,
+            // Same count on every quote of the flow (committed fee ≤ preliminary + buffer).
+            inputs: params.inputCommitments?.length,
         });
 
         this.assertFeeWithinBounds(prelimQuote.feeAmount, amount, inputConfig.maxRelayFee);
@@ -312,6 +314,8 @@ export class PoolSessionWithdrawAndSwap<
             dustRecipient: effectiveDustRecipient,
             extraGas: extraGas ?? false,
             commit: true,
+            // Same count on every quote of the flow (committed fee ≤ preliminary + buffer).
+            inputs: params.inputCommitments?.length,
         });
 
         // 6. Validate the relayer-signed routing tuple before returning it —

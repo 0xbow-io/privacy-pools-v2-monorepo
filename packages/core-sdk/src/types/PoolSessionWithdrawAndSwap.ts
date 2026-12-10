@@ -215,6 +215,13 @@ export interface PrepareSwapQuoteParams<TAddress = Address> {
      * reliably revert on-chain with `ExpiredTransaction()`.
      */
     denyExchanges?: string[];
+    /**
+     * The input notes the swap will spend (the same ones later passed at relay time). Optional:
+     * when set, every relayer quote of this flow declares `inputs` = their count, so a
+     * multi-note proof is priced per note; omitted, the relayer prices one input and refuses a
+     * multi-note relay whose real gas exceeds that fee.
+     */
+    inputCommitments?: Hash[];
 }
 
 /** Result of prepareSwapQuote() — everything needed for relayWithdrawAndSwap(). */

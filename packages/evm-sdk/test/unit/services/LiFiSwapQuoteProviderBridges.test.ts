@@ -1,5 +1,4 @@
-import { getContractCallsQuote, getQuote } from "@lifi/sdk";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import type {
     Address,
@@ -8,12 +7,9 @@ import type {
     SwapQuoteRequest,
 } from "../../../src/internal.js";
 import { LiFiSwapQuoteProvider } from "../../../src/internal.js";
+import { lifiApi } from "../helpers/lifiApi.js";
 
-vi.mock("@lifi/sdk", () => ({
-    createClient: vi.fn(() => ({})),
-    getQuote: vi.fn(),
-    getContractCallsQuote: vi.fn(),
-}));
+const api = lifiApi();
 
 const A = "0x1111111111111111111111111111111111111111" as Address;
 const B = "0x2222222222222222222222222222222222222222" as Address;
@@ -63,41 +59,46 @@ const depositReq = (fromChainId: number, toChainId: number): SwapAndDepositQuote
 
 describe("LiFiSwapQuoteProvider allowBridges", () => {
     beforeEach(() => {
-        vi.mocked(getQuote)
-            .mockReset()
-            .mockResolvedValue(STEP as never);
-        vi.mocked(getContractCallsQuote)
-            .mockReset()
-            .mockResolvedValue(STEP as never);
+        api.quote.mockReset().mockResolvedValue(STEP as never);
+        api.contractCalls.mockReset().mockResolvedValue(STEP as never);
     });
 
     it("restrict a cross-chain swap quote to the configured bridges", async () => {
-        const provider = new LiFiSwapQuoteProvider({ allowBridges: ["across"] });
+        const provider = new LiFiSwapQuoteProvider(
+            { allowBridges: ["across"] },
+            { fetch: api.fetch },
+        );
         await provider.getSwapQuote(swapReq(10, 1)).catch(() => undefined);
-        expect(vi.mocked(getQuote).mock.calls[0][1]).toMatchObject({ allowBridges: ["across"] });
+        expect(api.quote.mock.calls[0][0]).toMatchObject({
+            allowBridges: "across",
+        });
     });
 
     it("restrict a cross-chain swap-and-deposit quote to the configured bridges", async () => {
-        const provider = new LiFiSwapQuoteProvider({ allowBridges: ["across"] });
+        const provider = new LiFiSwapQuoteProvider(
+            { allowBridges: ["across"] },
+            { fetch: api.fetch },
+        );
         await provider.getSwapAndDepositQuote(depositReq(10, 1)).catch(() => undefined);
-        expect(vi.mocked(getContractCallsQuote).mock.calls[0][1]).toMatchObject({
+        expect(api.contractCalls.mock.calls[0][0]).toMatchObject({
             allowBridges: ["across"],
         });
     });
 
     it("never restrict a same-chain quote", async () => {
-        const provider = new LiFiSwapQuoteProvider({ allowBridges: ["across"] });
+        const provider = new LiFiSwapQuoteProvider(
+            { allowBridges: ["across"] },
+            { fetch: api.fetch },
+        );
         await provider.getSwapQuote(swapReq(1, 1)).catch(() => undefined);
         await provider.getSwapAndDepositQuote(depositReq(1, 1)).catch(() => undefined);
-        expect(vi.mocked(getQuote).mock.calls[0][1]).not.toHaveProperty("allowBridges");
-        expect(vi.mocked(getContractCallsQuote).mock.calls[0][1]).not.toHaveProperty(
-            "allowBridges",
-        );
+        expect(api.quote.mock.calls[0][0]).not.toHaveProperty("allowBridges");
+        expect(api.contractCalls.mock.calls[0][0]).not.toHaveProperty("allowBridges");
     });
 
     it("leave the bridge to LiFi when not configured", async () => {
-        const provider = new LiFiSwapQuoteProvider({});
+        const provider = new LiFiSwapQuoteProvider({}, { fetch: api.fetch });
         await provider.getSwapQuote(swapReq(10, 1)).catch(() => undefined);
-        expect(vi.mocked(getQuote).mock.calls[0][1]).not.toHaveProperty("allowBridges");
+        expect(api.quote.mock.calls[0][0]).not.toHaveProperty("allowBridges");
     });
 });

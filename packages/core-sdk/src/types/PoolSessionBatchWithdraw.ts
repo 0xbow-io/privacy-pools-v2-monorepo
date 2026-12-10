@@ -6,6 +6,7 @@ import type {
     ILogger,
     INoteManager,
     IRelayerInteractor,
+    IRelayedTxConfirmer,
     ITxReceiptWaiter,
     PreparedTransaction,
     RelayerInfo,
@@ -39,6 +40,12 @@ export interface PoolSessionBatchWithdrawConfig<
     relayerInteractor: IRelayerInteractor<TAddress>;
     /** RPC interactor to await the relayer-submitted batch receipt. */
     rpcInteractor: ITxReceiptWaiter<TLog>;
+    /**
+     * Confirms relayer-submitted batches without naming the tx hash to the RPC (see
+     * {@link IRelayedTxConfirmer}). When omitted, the relayer's hash is awaited via
+     * `rpcInteractor.waitForTransactionReceipt` (the EVM default).
+     */
+    relayedTxConfirmer?: IRelayedTxConfirmer<TLog>;
 }
 
 /** Optional dependencies for PoolSessionBatchWithdraw. */

@@ -208,6 +208,27 @@ export async function resolveBroadcastFees(
     return { maxFeePerGas: 2n * baseFee + tip, maxPriorityFeePerGas: tip };
 }
 
+/// The per-gas price a relayer broadcast is expected to actually pay: the latest
+/// base fee plus the tip `resolveBroadcastFees` would set (max(RPC suggestion,
+/// MIN_PRIORITY_FEE_WEI floor)). Not maxFeePerGas — that is a ceiling (2× base
+/// fee + tip) the transaction almost never pays. Chains that report no base fee
+/// (legacy pricing) fall back to eth_gasPrice. Used by the pre-broadcast fee
+/// check (EVMChainService.writeWithGasCap); unlike resolveBroadcastFees, a failed
+/// base-fee read throws — the relay must not go out unpriced.
+export async function expectedGasPrice(publicClient: PublicClient, chainId: EvmChainId): Promise<bigint> {
+    const baseFee = (await publicClient.getBlock({ blockTag: "latest" })).baseFeePerGas;
+    if (baseFee === null || baseFee === undefined) return publicClient.getGasPrice();
+    let suggested = 0n;
+    try {
+        suggested = await publicClient.estimateMaxPriorityFeePerGas();
+    } catch {
+        // The floor alone still applies.
+    }
+    const floor = minPriorityFeeWei(chainId);
+    const tip = suggested > floor ? suggested : floor;
+    return baseFee + tip;
+}
+
 /// Assigns a nonce, broadcasts via `send`, and records the nonce as
 /// outstanding. Must run inside withSignerLock. `pendingHint` is the
 /// `pending` count checkAndFixStuckNonce already read in this same locked

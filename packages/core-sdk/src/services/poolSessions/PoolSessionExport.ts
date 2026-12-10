@@ -39,7 +39,7 @@ export class PoolSessionExport<TAddress = Address> implements IPoolSessionExport
     private readonly noteComputationService: INoteComputationService;
     private readonly addressFieldConverter: IAddressFieldConverter<TAddress>;
     private readonly addressEqualityComparator: IAddressEqualityComparator<TAddress>;
-    private readonly paymentRequestService: IPaymentRequestService;
+    private readonly paymentRequestService: IPaymentRequestService<TAddress>;
     private readonly ownerAddress: TAddress;
     private readonly chainId: number;
     private readonly noteSchema: ReturnType<typeof makeNoteSchema<TAddress>>;

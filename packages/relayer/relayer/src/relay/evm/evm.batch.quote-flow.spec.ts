@@ -31,7 +31,7 @@ import type {
     NoteData,
     ReshapedProof,
 } from "./types";
-import { RELAY_GAS_BUDGET } from "../../quote/evm/relay_gas_budget";
+import { DEFAULT_RELAY_GAS_BUDGETS, RELAY_GAS_BUDGET } from "../../quote/evm/relay_gas_budget";
 
 // -========- Fixed test parameters -========-
 //
@@ -156,6 +156,7 @@ describe("EVM batch quote -> relay flow (real signed commitment)", () => {
         mockConfigService.relayContractAddress.mockReturnValue(RELAY_CONTRACT);
         mockConfigService.feeReceiverAddress.mockReturnValue(FEE_RECIPIENT);
         mockConfigService.flatFeeAmount.mockReturnValue(FLAT_FEE);
+        mockConfigService.relayGasBudgets.mockReturnValue(DEFAULT_RELAY_GAS_BUDGETS);
         mockConfigService.quoteExpirationMs.mockReturnValue(60_000);
         mockConfigService.rpcUrl.mockReturnValue("http://127.0.0.1:8545");
         mockConfigService.asset.mockReturnValue({

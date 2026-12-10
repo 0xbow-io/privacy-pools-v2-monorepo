@@ -354,9 +354,6 @@ importers:
 
   packages/evm-sdk:
     dependencies:
-      '@lifi/sdk':
-        specifier: ^4.0.0
-        version: 4.1.0
       '@lifi/types':
         specifier: ^17.0.0
         version: 17.85.0

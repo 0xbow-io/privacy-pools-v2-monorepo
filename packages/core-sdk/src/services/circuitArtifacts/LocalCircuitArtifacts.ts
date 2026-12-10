@@ -1,9 +1,11 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-
 import type { ICircuitArtifacts, LocalCircuitArtifactsConfig } from "../../internal.js";
 import { CIRCUIT_NAME_PATTERN, CircuitArtifactLoadFailed } from "../../internal.js";
 
+/**
+ * Filesystem-backed {@link ICircuitArtifacts} (Node only). `node:fs/promises`/`node:path` are
+ * imported lazily inside {@link readArtifact}, not at module top level, so a browser bundle that
+ * includes core-sdk never evaluates them and needs no stubs.
+ */
 export class LocalCircuitArtifacts implements ICircuitArtifacts {
     private readonly baseDir: string;
 
@@ -13,27 +15,25 @@ export class LocalCircuitArtifacts implements ICircuitArtifacts {
 
     async getWasm(circuitName: string): Promise<Uint8Array> {
         this.assertSafeCircuitName(circuitName);
-        const filePath = join(
-            this.baseDir,
-            circuitName,
-            `${circuitName}_js`,
-            `${circuitName}.wasm`,
-        );
-        const buffer = await readFile(filePath);
-        return new Uint8Array(buffer);
+        return this.readArtifact(circuitName, `${circuitName}_js`, `${circuitName}.wasm`);
     }
 
     async getProvingKey(circuitName: string): Promise<Uint8Array> {
         this.assertSafeCircuitName(circuitName);
-        const filePath = join(this.baseDir, circuitName, "groth16_pkey.zkey");
-        const buffer = await readFile(filePath);
-        return new Uint8Array(buffer);
+        return this.readArtifact(circuitName, "groth16_pkey.zkey");
     }
 
     async getVerificationKey(circuitName: string): Promise<Uint8Array> {
         this.assertSafeCircuitName(circuitName);
-        const filePath = join(this.baseDir, circuitName, "groth16_vkey.json");
-        const buffer = await readFile(filePath);
+        return this.readArtifact(circuitName, "groth16_vkey.json");
+    }
+
+    private async readArtifact(circuitName: string, ...segments: string[]): Promise<Uint8Array> {
+        const [{ readFile }, { join }] = await Promise.all([
+            import(/* webpackIgnore: true */ "node:fs/promises"),
+            import(/* webpackIgnore: true */ "node:path"),
+        ]);
+        const buffer = await readFile(join(this.baseDir, circuitName, ...segments));
         return new Uint8Array(buffer);
     }
 

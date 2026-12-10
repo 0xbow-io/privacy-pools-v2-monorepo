@@ -27,6 +27,7 @@ import type {
 } from "../../../src/internal.js";
 import {
     AssetNotSupported,
+    ReshieldQuoteMoved,
     SwapRouteUnavailable,
     DepositBelowMinimum,
     DepositTargetMismatch,
@@ -348,6 +349,12 @@ describe("PoolSessionReshield", () => {
             const quoteCall = vi.mocked(relayerInteractor.getSwapQuote).mock.calls[0][1];
             expect(quoteCall.recipient).toBe(EMPTY_ADDRESS);
             expect(quoteCall.minOutputAmount).toBe("0");
+            expect(quoteCall.deposit).toBe("pool");
+        });
+
+        it("declare the input-note count on the preliminary quote when notes are given", async () => {
+            await service.estimateReshieldAmount({ ...estimateParams(), inputCommitments: ["0x01", "0x02", "0x03"] as Hash[] });
+            expect(vi.mocked(relayerInteractor.getSwapQuote).mock.calls[0][1].inputs).toBe(3);
         });
 
         it("default dustRecipient to the relayer address", async () => {
@@ -511,6 +518,12 @@ describe("PoolSessionReshield", () => {
             };
         }
 
+        it("declare the same input-note count on the preliminary and committed quote", async () => {
+            await service.prepareReshieldQuote({ ...prepareParams(), inputCommitments: ["0x01", "0x02", "0x03"] as Hash[] });
+            const calls = vi.mocked(relayerInteractor.getSwapQuote).mock.calls;
+            expect(calls.map(([, q]) => q.inputs)).toEqual([3, 3]);
+        });
+
         it("send the zero-address sentinel in every quote request and echo routing fields", async () => {
             const prepared = await service.prepareReshieldQuote(prepareParams());
 
@@ -518,6 +531,8 @@ describe("PoolSessionReshield", () => {
             expect(calls.length).toBe(2); // budget-check prelim + committed
             for (const call of calls) {
                 expect(call[1].recipient).toBe(EMPTY_ADDRESS);
+                // Entrypoint deposit inside the route: priced on prelim AND committed quote.
+                expect(call[1].deposit).toBe("pool");
                 expect(call[1].minOutputAmount).toBe("0");
             }
             expect(prepared.swapTarget.toLowerCase()).toBe(VALID_SWAP_TARGET.toLowerCase());
@@ -1608,6 +1623,7 @@ describe("PoolSessionReshield with a yield share as the output", () => {
         });
         const quote = vi.mocked(relayerInteractor.getSwapQuote).mock.calls[0][1];
         expect(quote.outputToken.toLowerCase()).toBe(UNDERLYING.toLowerCase());
+        expect(quote.deposit).toBe("yield");
         expect(BigInt(estimate.noteValue)).toBe(SHARES);
         expect(BigInt(estimate.totalDepositCost)).toBe(BUDGET);
     });
@@ -1633,6 +1649,7 @@ describe("PoolSessionReshield with a yield share as the output", () => {
         for (const call of vi.mocked(relayerInteractor.getSwapQuote).mock.calls) {
             expect(call[1].outputToken.toLowerCase()).toBe(UNDERLYING.toLowerCase());
             expect(call[1].recipient).toBe(EMPTY_ADDRESS);
+            expect(call[1].deposit).toBe("yield");
         }
     });
 
@@ -1716,7 +1733,8 @@ describe("PoolSessionReshield composes an executor-routed swap-then-deposit", ()
     const DIAMOND = "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE" as Address;
     const OUT = "0x7777777777777777777777777777777777777777" as Address;
     const ATTACKER = "0x6666666666666666666666666666666666666666" as Address;
-    const SWAP_INPUT = 999_000n;
+    // The whole net after the fee and its 25% headroom (10 + 2), swapped exact-input.
+    const SWAP_INPUT = BigInt(AMOUNT) - 12n;
     // An ordinary LiFi swap whose calldata pays the executor.
     const SWAP_LEG = ("0x2c57e884" +
         encodeAbiParameters([{ type: "address" }], [EXECUTOR]).slice(2) +
@@ -1735,10 +1753,10 @@ describe("PoolSessionReshield composes an executor-routed swap-then-deposit", ()
 
     function build(withExecutor = true, withContractCalls = true): PoolSessionReshield<PreparedTransaction> {
         swapQuoteProvider = {
-            getSwapQuote: vi.fn(async (req: AggregatorQuoteRequest) => ({
-                fromAmount: SWAP_INPUT.toString(),
-                toAmount: (BigInt(TOTAL_DEPOSIT_COST) + 20_000n).toString(),
-                toAmountMin: (BigInt(TOTAL_DEPOSIT_COST) + 5_000n).toString(),
+            getSwapQuote: vi.fn(async (req: AggregatorQuoteRequest & { amount: string }) => ({
+                fromAmount: req.amount,
+                toAmount: (BigInt(TOTAL_DEPOSIT_COST) + 5_000n).toString(),
+                toAmountMin: (BigInt(TOTAL_DEPOSIT_COST) + 1_000n).toString(),
                 approvalAddress: DIAMOND,
                 transactionData: SWAP_LEG,
                 transactionTo: DIAMOND,
@@ -1822,7 +1840,7 @@ describe("PoolSessionReshield composes an executor-routed swap-then-deposit", ()
                 toToken: OUT,
                 fromAddress: EXECUTOR,
                 toAddress: EXECUTOR,
-                amountType: "to",
+                amountType: "from",
             }),
         );
         const { args } = decodeFunctionData({ abi: LIFI_EXECUTOR_SWAP_AND_EXECUTE_ABI, data: prepared.swapCalldata });
@@ -1868,7 +1886,7 @@ describe("PoolSessionReshield composes an executor-routed swap-then-deposit", ()
         const { args } = decodeFunctionData({ abi: LIFI_EXECUTOR_SWAP_AND_EXECUTE_ABI, data: prepared.swapCalldata });
         expect(args[1][1].fromAmount).toBe(BigInt(TOTAL_DEPOSIT_COST));
         expect(vi.mocked(swapQuoteProvider.getSwapQuote)).toHaveBeenCalledWith(
-            expect.objectContaining({ toToken: VALID_OUTPUT_TOKEN, amountType: "to" }),
+            expect.objectContaining({ toToken: VALID_OUTPUT_TOKEN, amountType: "from" }),
         );
     });
 
@@ -1898,7 +1916,8 @@ describe("PoolSessionReshield composes an executor-routed swap-then-deposit", ()
     });
 
     it("gives the embedded deposit call a gas budget above the measured ~574k", async () => {
-        await build().prepareReshieldQuote(prepareParams());
+        // Only the contract-calls route (no executor configured) asks the aggregator to embed it.
+        await build(false).prepareReshieldQuote(prepareParams()).catch(() => undefined);
         expect(swapAndDeposit.getSwapAndDepositQuote).toHaveBeenCalledWith(
             expect.objectContaining({ depositGasLimit: "800000" }),
         );
@@ -1906,8 +1925,8 @@ describe("PoolSessionReshield composes an executor-routed swap-then-deposit", ()
 
     it("refuses when the swap cannot guarantee what the deposit consumes", async () => {
         const service = build();
-        vi.mocked(swapQuoteProvider.getSwapQuote).mockImplementation(async (req: AggregatorQuoteRequest) => ({
-            fromAmount: SWAP_INPUT.toString(),
+        vi.mocked(swapQuoteProvider.getSwapQuote).mockImplementation(async (req: AggregatorQuoteRequest & { amount: string }) => ({
+            fromAmount: req.amount,
             toAmount: TOTAL_DEPOSIT_COST,
             toAmountMin: (BigInt(TOTAL_DEPOSIT_COST) - 1n).toString(),
             approvalAddress: DIAMOND,
@@ -1919,8 +1938,77 @@ describe("PoolSessionReshield composes an executor-routed swap-then-deposit", ()
             fromChainId: req.fromChainId,
             toChainId: req.toChainId,
         }));
-        await expect(service.prepareReshieldQuote(prepareParams())).rejects.toThrow(InvalidTransactParams);
+        await expect(service.prepareReshieldQuote(prepareParams())).rejects.toMatchObject({
+            name: "ReshieldQuoteMoved",
+            direction: "short",
+        });
         expect(core.prepareTransact).not.toHaveBeenCalled();
+        expect(vi.mocked(relayerInteractor.getSwapQuote).mock.calls.some(([, q]) => q.commit)).toBe(false);
+    });
+
+    it("refuses when the price improved so far that the surplus would be swept as dust", async () => {
+        const service = build();
+        vi.mocked(swapQuoteProvider.getSwapQuote).mockImplementation(async (req: AggregatorQuoteRequest & { amount: string }) => ({
+            fromAmount: req.amount,
+            // 2% above the deposit: past 50 bps slippage + 10 bps margin + 5 bps.
+            toAmount: ((BigInt(TOTAL_DEPOSIT_COST) * 102n) / 100n).toString(),
+            toAmountMin: TOTAL_DEPOSIT_COST,
+            approvalAddress: DIAMOND,
+            transactionData: SWAP_LEG,
+            transactionTo: DIAMOND,
+            estimatedDuration: 20,
+            fromTokenAddress: req.fromToken,
+            toTokenAddress: req.toToken,
+            fromChainId: req.fromChainId,
+            toChainId: req.toChainId,
+        }));
+        await expect(service.prepareReshieldQuote(prepareParams())).rejects.toMatchObject({
+            name: "ReshieldQuoteMoved",
+            direction: "surplus",
+        });
+    });
+
+    it("swaps the whole net after the preliminary fee and a 25% fee headroom", async () => {
+        const prepared = await build().prepareReshieldQuote(prepareParams());
+        expect(vi.mocked(swapQuoteProvider.getSwapQuote)).toHaveBeenCalledWith(
+            expect.objectContaining({ amount: SWAP_INPUT.toString(), amountType: "from" }),
+        );
+        // Unswapped input left for a committed fee above the preliminary one: the headroom only.
+        expect(BigInt(prepared.dustAmount)).toBe(BigInt(AMOUNT) - BigInt(FEE_AMOUNT) - SWAP_INPUT);
+    });
+
+    it("quotes a volatile pair at 10 bps, then re-quotes at 50 bps", async () => {
+        await build().prepareReshieldQuote(prepareParams());
+        const slippages = vi.mocked(swapQuoteProvider.getSwapQuote).mock.calls.map(([req]) => req.slippage);
+        expect(slippages).toEqual([0.001, 0.005]);
+    });
+
+    it("keeps a stablecoin pair at 10 bps with a single quote", async () => {
+        const service = build();
+        const base = vi.mocked(swapQuoteProvider.getSwapQuote).getMockImplementation()!;
+        vi.mocked(swapQuoteProvider.getSwapQuote).mockImplementation(async (req) => ({
+            ...(await base(req)),
+            toAmount: (BigInt(TOTAL_DEPOSIT_COST) + 100n).toString(),
+            toAmountMin: TOTAL_DEPOSIT_COST,
+            fromTokenSymbol: "USDT",
+            toTokenSymbol: "usdc",
+        }));
+        await service.prepareReshieldQuote(prepareParams());
+        const slippages = vi.mocked(swapQuoteProvider.getSwapQuote).mock.calls.map(([req]) => req.slippage);
+        expect(slippages).toEqual([0.001]);
+    });
+
+    it("quotes with the caller's slippage as given", async () => {
+        const service = build();
+        const base = vi.mocked(swapQuoteProvider.getSwapQuote).getMockImplementation()!;
+        vi.mocked(swapQuoteProvider.getSwapQuote).mockImplementation(async (req) => ({
+            ...(await base(req)),
+            toAmount: (BigInt(TOTAL_DEPOSIT_COST) + 100n).toString(),
+            toAmountMin: TOTAL_DEPOSIT_COST,
+        }));
+        await service.prepareReshieldQuote({ ...prepareParams(), slippage: 0.003 });
+        const slippages = vi.mocked(swapQuoteProvider.getSwapQuote).mock.calls.map(([req]) => req.slippage);
+        expect(slippages).toEqual([0.003]);
     });
 
     describe("at relay", () => {
@@ -2069,7 +2157,7 @@ describe("PoolSessionReshield composes an executor-routed swap-then-deposit", ()
 // Prod QA 2026-10-13: the estimate sized the deposit from a plain /v1/quote while prepare built
 // the executor route, so prepare refused with lifiInputExceedsNet on every retry (BSC) or found
 // no contract-calls route at all (Optimism). The estimate now asks the route prepare builds.
-describe("PoolSessionReshield sizes the estimate from the executor route prepare builds", () => {
+describe("PoolSessionReshield sizes the estimate from one exact-input executor quote", () => {
     const EXECUTOR = "0xd9B2Da9C45b118e4e93A004FB1452bCDB6cC0E88" as Address;
     const ERC20_PROXY = "0x68E1Acfa805dcA813116Ed6507E01c38D44318f0" as Address;
     const DIAMOND = "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE" as Address;
@@ -2077,48 +2165,36 @@ describe("PoolSessionReshield sizes the estimate from the executor route prepare
     const SWAP_LEG = ("0x2c57e884" +
         encodeAbiParameters([{ type: "address" }], [EXECUTOR]).slice(2) +
         "ab".repeat(64)) as Hex;
-    // BSC USDC-share -> USDT-share: the net budget prod reported.
-    const BSC_NET = 12_921_950_211_317_188_232n;
-    const BSC_AMOUNT = `0x${(BSC_NET + BigInt(FEE_AMOUNT)).toString(16)}` as Hex;
+    // 1000 USDT (6 dp) plus the 10-unit test fee.
+    const NET = 1_000_000_000n;
+    const GROSS = `0x${(NET + BigInt(FEE_AMOUNT)).toString(16)}` as Hex;
+    // What the executor swap spends: the net after the fee's 25% headroom (2 of the 10 units).
+    const SWAP_INPUT = NET - 2n;
 
     let relayerInteractor: IRelayerInteractor;
     let swapQuoteProvider: ISwapQuoteProvider;
-    let swapAndDeposit: ReturnType<typeof createMockSwapAndDepositQuoteProvider>;
-    /** Exact-output requests the executor composition sent, with the input each one priced. */
-    let exactOut: { toAmount: bigint; fromAmount: bigint }[];
 
     /**
-     * A 1:1 plain quote, and an exact-output route that needs `routeCostPpm` / 1e6 input per
-     * unit out (1_000_000 = both agree). `exactOutError` makes every exact-output quote fail.
+     * An exact-input route delivering `ratePpm` / 1e6 output per unit in, with the guaranteed
+     * minimum at the requested slippage below it, like LiFi's. `symbols` echoes the routed tokens.
      */
     function build(opts: {
-        routeCostPpm: bigint;
-        exactOutError?: Error;
-        contractCallsError?: Error;
-        /** The aggregator's own (non-executor) route, needing this input. */
-        contractCallsFromAmount?: bigint;
+        ratePpm?: bigint;
+        symbols?: [string, string];
+        quoteError?: Error;
         yieldTargets?: YieldSwapDepositTarget[];
-    }): PoolSessionReshield<PreparedTransaction> {
-        exactOut = [];
+    } = {}): PoolSessionReshield<PreparedTransaction> {
+        let ratePpm = opts.ratePpm ?? 1_000_000n;
         swapQuoteProvider = {
-            getSwapQuote: vi.fn(async (req: AggregatorQuoteRequest & { amount: string; amountType: "from" | "to" }) => {
-                const amount = BigInt(req.amount);
-                let fromAmount: bigint;
-                let toAmount: bigint;
-                if (req.amountType === "to") {
-                    if (opts.exactOutError) throw opts.exactOutError;
-                    toAmount = amount;
-                    fromAmount = (amount * opts.routeCostPpm + 999_999n) / 1_000_000n;
-                    exactOut.push({ toAmount, fromAmount });
-                } else {
-                    fromAmount = amount;
-                    toAmount = amount;
-                }
+            getSwapQuote: vi.fn(async (req: Parameters<ISwapQuoteProvider["getSwapQuote"]>[0]) => {
+                if (opts.quoteError) throw opts.quoteError;
+                const fromAmount = BigInt(req.amount);
+                const toAmount = (fromAmount * ratePpm) / 1_000_000n;
+                const slippageBps = BigInt(Math.round((req.slippage ?? 0.005) * 10_000));
                 return {
                     fromAmount: fromAmount.toString(),
                     toAmount: toAmount.toString(),
-                    // The 0.5% slippage floor the provider applies.
-                    toAmountMin: ((toAmount * 9_950n) / 10_000n).toString(),
+                    toAmountMin: ((toAmount * (10_000n - slippageBps)) / 10_000n).toString(),
                     approvalAddress: DIAMOND,
                     transactionData: SWAP_LEG,
                     transactionTo: DIAMOND,
@@ -2127,18 +2203,13 @@ describe("PoolSessionReshield sizes the estimate from the executor route prepare
                     toTokenAddress: req.toToken,
                     fromChainId: req.fromChainId,
                     toChainId: req.toChainId,
+                    ...(opts.symbols ? { fromTokenSymbol: opts.symbols[0], toTokenSymbol: opts.symbols[1] } : {}),
                 };
             }),
         } as unknown as ISwapQuoteProvider;
-        swapAndDeposit = createMockSwapAndDepositQuoteProvider();
-        const base = vi.mocked(swapAndDeposit.getSwapAndDepositQuote).getMockImplementation()!;
-        vi.mocked(swapAndDeposit.getSwapAndDepositQuote).mockImplementation(async (req) => {
-            if (opts.contractCallsError) throw opts.contractCallsError;
-            if (opts.contractCallsFromAmount !== undefined) {
-                return { ...(await base(req)), fromAmount: opts.contractCallsFromAmount.toString() };
-            }
-            return { ...(await base(req)), transactionTo: EXECUTOR, approvalAddress: ERC20_PROXY };
-        });
+        (swapQuoteProvider as unknown as { setRate: (r: bigint) => void }).setRate = (r) => {
+            ratePpm = r;
+        };
         return new PoolSessionReshield({
             chainId: POOL_CHAIN_ID,
             core: createMockCore(),
@@ -2150,7 +2221,7 @@ describe("PoolSessionReshield sizes the estimate from the executor route prepare
             relaySwapsAddress: VALID_RELAY_SWAPS,
             entrypointInteractor: createMockEntrypointInteractor(),
             swapQuoteProvider,
-            swapAndDepositQuoteProvider: swapAndDeposit,
+            swapAndDepositQuoteProvider: createMockSwapAndDepositQuoteProvider(),
             swapExecutor: { executor: EXECUTOR, erc20Proxy: ERC20_PROXY },
             nativeAssetAddress: NATIVE_ASSET_ADDRESS,
             ...(opts.yieldTargets ? { yieldDepositTargets: opts.yieldTargets } : {}),
@@ -2158,11 +2229,12 @@ describe("PoolSessionReshield sizes the estimate from the executor route prepare
     }
 
     function estimateParams(outputToken: Address = OUT): EstimateReshieldParams {
-        return { relayerInfo: RELAYER_INFO, amount: BSC_AMOUNT, tokenId: VALID_TOKEN, outputToken };
+        return { relayerInfo: RELAYER_INFO, amount: GROSS, tokenId: VALID_TOKEN, outputToken };
     }
 
-    async function prepareFromEstimate(service: PoolSessionReshield<PreparedTransaction>) {
+    async function prepareFromEstimate(service: PoolSessionReshield<PreparedTransaction>, beforePrepare?: () => void) {
         const estimate = await service.estimateReshieldAmount(estimateParams());
+        beforePrepare?.();
         const depositResult = {
             depositTx: { data: "0xabcdef" as Hex, to: VALID_ENTRYPOINT, value: "0x0" as Hex },
             approvalTx: null,
@@ -2170,7 +2242,7 @@ describe("PoolSessionReshield sizes the estimate from the executor route prepare
         } as unknown as PrepareDepositResult;
         const prepared = await service.prepareReshieldQuote({
             relayerInfo: RELAYER_INFO,
-            amount: BSC_AMOUNT,
+            amount: GROSS,
             tokenId: VALID_TOKEN,
             outputToken: OUT,
             depositResult,
@@ -2179,91 +2251,83 @@ describe("PoolSessionReshield sizes the estimate from the executor route prepare
         return { estimate, prepared };
     }
 
-    /** What the old estimate produced: 99% of the plain quote's floor, net of the vetting fee. */
-    function legacyNoteValue(net: bigint): bigint {
-        const safeMinOutput = (((net * 9_950n) / 10_000n) * 99n) / 100n;
-        return (safeMinOutput * 10_000n) / (10_000n + VETTING_BPS);
+    /** The Entrypoint cost of the note sized from `budget` (vetting fee included). */
+    function costFor(budget: bigint): bigint {
+        const noteValue = (budget * 10_000n) / (10_000n + VETTING_BPS);
+        return noteValue + (noteValue * VETTING_BPS) / 10_000n;
     }
 
     beforeEach(() => {
         relayerInteractor = createMockRelayerInteractor();
     });
 
-    it("shrinks the deposit when the executor route needs more input than the plain quote (BSC)", async () => {
-        // The exact-output route costs 1.4% more than the plain quote implied: the old sizing
-        // asks it for more than the net budget, which is what prod refused.
-        const service = build({ routeCostPpm: 1_014_000n });
-        const { estimate, prepared } = await prepareFromEstimate(service);
+    it("sizes a stablecoin deposit 2 bps under the 10 bps guaranteed output, with one quote", async () => {
+        const service = build({ symbols: ["USDT", "USDC"] });
+        const estimate = await service.estimateReshieldAmount(estimateParams());
 
-        expect(exactOut[0].fromAmount).toBeGreaterThan(BSC_NET);
-        expect(BigInt(estimate.noteValue)).toBeLessThan(legacyNoteValue(BSC_NET));
-        const input = BigInt(prepared.executorCall!.inputAmount);
-        expect(input).toBeLessThanOrEqual(BSC_NET);
-        expect(BSC_NET - input).toBeLessThanOrEqual((BSC_NET * 300n) / 10_000n);
-        expect(BigInt(prepared.dustAmount)).toBe(BSC_NET - input);
-    });
-
-    it("grows the deposit when the executor route is cheaper than the dust tolerance allows", async () => {
-        const service = build({ routeCostPpm: 960_000n });
-        const { estimate, prepared } = await prepareFromEstimate(service);
-        expect(BigInt(estimate.noteValue)).toBeGreaterThan(legacyNoteValue(BSC_NET));
-        const input = BigInt(prepared.executorCall!.inputAmount);
-        expect(input).toBeLessThanOrEqual(BSC_NET);
-        expect(BSC_NET - input).toBeLessThanOrEqual((BSC_NET * 300n) / 10_000n);
-    });
-
-    it("keeps the plain sizing, with one route quote, when both quotes agree", async () => {
-        const service = build({ routeCostPpm: 1_000_000n });
-        const { estimate, prepared } = await prepareFromEstimate(service);
-        expect(BigInt(estimate.noteValue)).toBe(legacyNoteValue(BSC_NET));
-        // One route quote at estimate, one at prepare.
-        expect(exactOut).toHaveLength(2);
-        expect(BigInt(prepared.executorCall!.inputAmount)).toBeLessThanOrEqual(BSC_NET);
-    });
-
-    it("asks the route the same exact-output question prepare asks", async () => {
-        const service = build({ routeCostPpm: 1_014_000n });
-        await prepareFromEstimate(service);
         const calls = vi.mocked(swapQuoteProvider.getSwapQuote).mock.calls.map(([req]) => req);
-        const routeCalls = calls.filter((req) => req.amountType === "to");
-        const lastEstimate = routeCalls.at(-2)!;
-        const atPrepare = routeCalls.at(-1)!;
-        expect(lastEstimate).toEqual(atPrepare);
-        expect(atPrepare).toMatchObject({ fromAddress: EXECUTOR, toAddress: EXECUTOR, toToken: OUT });
+        expect(calls).toHaveLength(1);
+        expect(calls[0]).toMatchObject({ amount: SWAP_INPUT.toString(), amountType: "from", slippage: 0.001 });
+        const minOutput = (SWAP_INPUT * 9_990n) / 10_000n;
+        expect(estimate.estimatedMinOutput).toBe(minOutput.toString());
+        expect(BigInt(estimate.totalDepositCost)).toBe(costFor(minOutput - (minOutput * 2n) / 10_000n));
     });
 
-    it("throws SwapRouteUnavailable at estimate when the aggregator has no exact-output route (Optimism)", async () => {
-        const service = build({
-            routeCostPpm: 1_000_000n,
-            exactOutError: new Error("404 Unable to find quote to match expected output."),
+    it("sizes a volatile deposit 10 bps under the 50 bps guaranteed output", async () => {
+        const service = build({ symbols: ["WETH", "USDC"] });
+        const estimate = await service.estimateReshieldAmount(estimateParams());
+
+        const slippages = vi.mocked(swapQuoteProvider.getSwapQuote).mock.calls.map(([req]) => req.slippage);
+        expect(slippages).toEqual([0.001, 0.005]);
+        const minOutput = (SWAP_INPUT * 9_950n) / 10_000n;
+        expect(BigInt(estimate.totalDepositCost)).toBe(costFor(minOutput - (minOutput * 10n) / 10_000n));
+    });
+
+    it("leaves at least one token unit of margin on a tiny swap", async () => {
+        const service = build({ symbols: ["USDT", "USDC"] });
+        const estimate = await service.estimateReshieldAmount({
+            ...estimateParams(),
+            amount: `0x${(1_000n + BigInt(FEE_AMOUNT)).toString(16)}` as Hex,
         });
-        const err = await service.estimateReshieldAmount(estimateParams()).catch((e: unknown) => e);
-        expect(err).toBeInstanceOf(SwapRouteUnavailable);
-        expect((err as Error).message).toContain("Unable to find quote");
-        expect(relayerInteractor.getSwapQuote).toHaveBeenCalledTimes(1); // the uncommitted fee quote only
+        const minOutput = ((1_000n - 2n) * 9_990n) / 10_000n;
+        expect(BigInt(estimate.totalDepositCost)).toBe(costFor(minOutput - 1n));
     });
 
-    it("composes the executor route at prepare when contract-calls has no route", async () => {
-        const service = build({
-            routeCostPpm: 1_005_000n,
-            contractCallsError: new Error("404 Unable to find quote to match expected output."),
-        });
-        const { prepared } = await prepareFromEstimate(service);
-        expect(prepared.swapTarget.toLowerCase()).toBe(EXECUTOR.toLowerCase());
-        expect(BigInt(prepared.executorCall!.inputAmount)).toBeLessThanOrEqual(BSC_NET);
+    it("prepares the same exact-input swap the estimate sized, leaving only the fee headroom unswapped", async () => {
+        const { estimate, prepared } = await prepareFromEstimate(build({ symbols: ["USDT", "USDC"] }));
+
+        expect(BigInt(prepared.executorCall!.inputAmount)).toBe(SWAP_INPUT);
+        expect(BigInt(prepared.executorCall!.callValue)).toBe(BigInt(estimate.totalDepositCost));
+        expect(BigInt(prepared.dustAmount)).toBe(NET - SWAP_INPUT);
+        // Output swept as dust: the 10 bps slippage plus the 2 bps margin, about 0.12%.
+        const outputDust = SWAP_INPUT - BigInt(estimate.totalDepositCost);
+        expect(outputDust).toBeLessThanOrEqual((SWAP_INPUT * 13n) / 10_000n);
     });
 
-    it("composes the executor route at prepare when the contract-calls route leaves dust over the tolerance", async () => {
-        // LiFi's own route needs 10% less than the net: assertLifiBudget would refuse the dust.
-        const service = build({ routeCostPpm: 1_005_000n, contractCallsFromAmount: (BSC_NET * 90n) / 100n });
-        const { prepared } = await prepareFromEstimate(service);
-        expect(prepared.swapTarget.toLowerCase()).toBe(EXECUTOR.toLowerCase());
-        const input = BigInt(prepared.executorCall!.inputAmount);
-        expect(input).toBeLessThanOrEqual(BSC_NET);
-        expect(BSC_NET - input).toBeLessThanOrEqual((BSC_NET * 300n) / 10_000n);
+    it("refuses at prepare when the price fell below the proven deposit", async () => {
+        const service = build({ symbols: ["USDT", "USDC"] });
+        await expect(
+            prepareFromEstimate(service, () =>
+                (swapQuoteProvider as unknown as { setRate: (r: bigint) => void }).setRate(999_000n),
+            ),
+        ).rejects.toThrow(ReshieldQuoteMoved);
     });
 
-    it("sizes a yield-share output's budget against the executor route", async () => {
+    it("refuses at prepare when the price rose enough to sweep the surplus as dust", async () => {
+        const service = build({ symbols: ["USDT", "USDC"] });
+        await expect(
+            prepareFromEstimate(service, () =>
+                (swapQuoteProvider as unknown as { setRate: (r: bigint) => void }).setRate(1_002_000n),
+            ),
+        ).rejects.toMatchObject({ name: "ReshieldQuoteMoved", direction: "surplus" });
+    });
+
+    it("throws SwapRouteUnavailable at estimate when the aggregator has no route", async () => {
+        const service = build({ quoteError: new Error("404 No available quotes for the requested transfer") });
+        await expect(service.estimateReshieldAmount(estimateParams())).rejects.toThrow(SwapRouteUnavailable);
+    });
+
+    it("sizes a yield-share output's budget from the exact-input quote of its underlying", async () => {
         const SHARE = "0xC246aFb23482fF9596E9cee5f1f678eFe0EB1ad6" as Address;
         const UNDERLYING = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48" as Address;
         const sizeSharesForBudget = vi.fn(async (budget: bigint) => ({
@@ -2285,16 +2349,13 @@ describe("PoolSessionReshield sizes the estimate from the executor route prepare
             },
             deposit: { sizeSharesForBudget, prepareYieldDeposit: vi.fn() },
         } as unknown as YieldDepositTarget);
-        const service = build({ routeCostPpm: 1_014_000n, yieldTargets: [target] });
+        const service = build({ symbols: ["USDT", "USDC"], yieldTargets: [target] });
         const estimate = await service.estimateReshieldAmount(estimateParams(SHARE));
 
-        const budget = BigInt(estimate.totalDepositCost);
-        expect(BigInt(estimate.noteValue)).toBe(budget / 2n);
+        const minOutput = (SWAP_INPUT * 9_990n) / 10_000n;
+        const budget = minOutput - (minOutput * 2n) / 10_000n;
+        expect(BigInt(estimate.totalDepositCost)).toBe(budget);
         expect(sizeSharesForBudget.mock.calls.at(-1)![0]).toBe(budget);
-        // The accepted budget is what the last route quote priced, and it fits the net.
-        const accepted = exactOut.at(-1)!;
-        expect(accepted.fromAmount).toBeLessThanOrEqual(BSC_NET);
-        expect(BSC_NET - accepted.fromAmount).toBeLessThanOrEqual((BSC_NET * 300n) / 10_000n);
         const swapReq = vi.mocked(swapQuoteProvider.getSwapQuote).mock.calls.at(-1)![0];
         expect(swapReq.toToken.toLowerCase()).toBe(UNDERLYING.toLowerCase());
     });

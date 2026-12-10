@@ -18,7 +18,7 @@ export interface StellarContractInteractorConfig {
      * `eth_call` which needs no account at all.
      */
     readSourcePublicKey: string;
-    /** Earliest ledger to scan for contract events. When omitted, `getEvents`'s own recent-window fallback applies. */
+    /** Earliest ledger to scan for contract events. When omitted, `getEvents` starts at the RPC's retention floor. */
     deploymentLedger?: bigint;
 }
 

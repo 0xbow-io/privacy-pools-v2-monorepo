@@ -1,5 +1,4 @@
 import {
-    Address,
     DerivedKeyMaterial,
     DeriveFromSignatureConfig,
     Hex,
@@ -16,10 +15,9 @@ import {
  * BN254 secret generation) is value-level and chain-independent once the curve-specific
  * primitives are supplied by the implementation.
  *
- * `derivePaymentRequestKeyPair`'s `ownerAddress` stays concretely EVM `Address` — the
- * payment-request subsystem ({@link IPaymentRequestService}) is EVM-only by the same
- * not-yet-genericized boundary documented on `PoolSessionTransfer`, so widening this one method
- * ahead of that subsystem would add a type parameter with no real second implementation to serve.
+ * `derivePaymentRequestKeyPair` takes the owner's FIELD-CONVERTED address
+ * (`IAddressFieldConverter.toField`), not a chain's raw `TAddress`, so it needs no type
+ * parameter: an EVM address is its own field value, a Stellar StrKey is not hex at all.
  */
 export interface ICryptoService<TDeriveConfig = DeriveFromSignatureConfig> {
     /**
@@ -115,19 +113,23 @@ export interface ICryptoService<TDeriveConfig = DeriveFromSignatureConfig> {
     /**
      * Deterministically derives an X25519 key pair for a payment request. The
      * private key never needs to be persisted: it is re-derivable from the
-     * triple `(viewingPrivateKey, ownerAddress, paymentId)`. Storage adapters
+     * triple `(viewingPrivateKey, ownerAddressField, paymentId)`. Storage adapters
      * therefore keep only `paymentId` and `paymentPubKey`; consumers (note
      * discovery, replay across sessions) rehydrate `paymentPrivKey` on demand.
      *
-     * HKDF-SHA256 with `ikm = viewingPrivateKey`, `salt = ownerAddress`,
+     * HKDF-SHA256 with `ikm = viewingPrivateKey`, `salt = bytes(ownerAddressField)`,
      * `info = "payment-request-key/" + paymentId`, `L = 32`. Output is clamped
      * per RFC 7748 and the matching X25519 public key is derived.
      *
-     * @throws {CryptoServiceBaseError} When key or address format is invalid.
+     * `ownerAddressField` is `addressFieldConverter.toField(ownerAddress)`: for EVM that is the
+     * 20-byte address itself (identity), so the salt is the address bytes; for Stellar it is the
+     * 32-byte `keccak256(strkey) % BN254` field element the pool contract also derives.
+     *
+     * @throws {CryptoServiceBaseError} When key or address-field format is invalid.
      */
     derivePaymentRequestKeyPair(
         viewingPrivateKey: Secret,
-        ownerAddress: Address,
+        ownerAddressField: Hex,
         paymentId: Hex,
     ): KeyPair;
 }

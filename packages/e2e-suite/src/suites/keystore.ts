@@ -233,7 +233,7 @@ export function keystoreSuite(chain: ChainE2E): void {
             it("leave the account unregistered and unfunded, since nothing was submitted", async () => {
                 expect(await session.isKeystoreRegistered()).toBe(false);
                 expect(await driver.balanceOf(carol.address, driver.assets.native)).toBe(
-                    need(driver, "registerAndWithdraw").drainedNativeBalance,
+                    driver.drainedNativeBalance,
                 );
             });
         });

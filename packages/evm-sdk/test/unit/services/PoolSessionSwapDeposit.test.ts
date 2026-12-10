@@ -636,7 +636,8 @@ describe("PoolSessionSwapDeposit", () => {
         // Note value 1_000_000 plus the mock's 100 bps vetting fee.
         const DEPOSIT_COST = 1_010_000n;
         // DEPOSIT_COST grossed up by 0.5% slippage + 0.1% margin, rounded up:
-        // ceil(1_010_000 * 10_000 / 9_940).
+        // ceil(1_010_000 * 10_000 / 9_940). Only quoted when the unpadded quote's guarantee
+        // falls short of DEPOSIT_COST.
         const SWAP_OUTPUT_TARGET = 1_016_097n;
         const INPUT_AMOUNT = 1_234_567n;
         const ATTACKER = "0x6666666666666666666666666666666666666666" as Address;
@@ -742,8 +743,10 @@ describe("PoolSessionSwapDeposit", () => {
             expect(swaps[1].receivingAssetId).toBe(EMPTY_ADDRESS);
         });
 
-        it("quote an ordinary exact-out swap paid to the executor, never a contract-calls quote", async () => {
+        it("quote an ordinary exact-out swap for exactly the deposit cost, paid to the executor, never a contract-calls quote", async () => {
             await service.prepareSwapAndDeposit(nativeParams());
+            // The guarantee (DEPOSIT_COST + 50) already covers the deposit: no padded re-quote.
+            expect(vi.mocked(swapQuoteProvider.getSwapQuote)).toHaveBeenCalledTimes(1);
             expect(vi.mocked(swapQuoteProvider.getSwapQuote)).toHaveBeenCalledWith({
                 fromChainId: POOL_CHAIN_ID,
                 toChainId: POOL_CHAIN_ID,
@@ -751,7 +754,7 @@ describe("PoolSessionSwapDeposit", () => {
                 toToken: NATIVE_ASSET_ADDRESS,
                 fromAddress: EXECUTOR,
                 toAddress: EXECUTOR,
-                amount: SWAP_OUTPUT_TARGET.toString(),
+                amount: DEPOSIT_COST.toString(),
                 amountType: "to",
                 slippage: 0.005,
             });
@@ -791,6 +794,9 @@ describe("PoolSessionSwapDeposit", () => {
 
             const result = await service.prepareSwapAndDeposit(nativeParams());
             expect(result.transactionTo).toBe(EXECUTOR);
+            // The unpadded quote guarantees only 99.5% of the deposit, so it re-quotes padded.
+            const amounts = vi.mocked(swapQuoteProvider.getSwapQuote).mock.calls.map(([req]) => req.amount);
+            expect(amounts).toEqual([DEPOSIT_COST.toString(), SWAP_OUTPUT_TARGET.toString()]);
         });
 
         it("refuse a swap that does not pay the executor", async () => {
@@ -1003,7 +1009,7 @@ describe("PoolSessionSwapDeposit", () => {
                         fromAddress: EXECUTOR,
                         toAddress: EXECUTOR,
                         amountType: "to",
-                        amount: SWAP_OUTPUT_TARGET.toString(),
+                        amount: DEPOSIT_COST.toString(),
                     }),
                 );
                 const { args } = decodeFunctionData({

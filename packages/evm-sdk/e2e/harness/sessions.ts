@@ -77,9 +77,18 @@ function fastRpcInteractor(ctx: E2EContext): ViemRPCInteractor {
 export function selfSubmitSession(
     ctx: E2EContext,
     actor: Actor,
-    options: { yieldDeployment?: YieldDeployment; yieldDeployments?: YieldDeployment[] } = {},
+    options: {
+        yieldDeployment?: YieldDeployment;
+        yieldDeployments?: YieldDeployment[];
+        persistentStorageDir?: string;
+    } = {},
 ): Promise<Session> {
-    let builder = PoolSessionBuilder.fromConfig(sessionConfig(ctx, actor))
+    let builder = PoolSessionBuilder.fromConfig({
+        ...sessionConfig(ctx, actor),
+        ...(options.persistentStorageDir
+            ? { persistentStorage: { type: "file" as const, dirPath: options.persistentStorageDir } }
+            : {}),
+    })
         .withRpcInteractor(fastRpcInteractor(ctx))
         .withRelayerInteractor(createNoRelayerInteractor());
     if (options.yieldDeployment) builder = builder.withYieldDeployment(options.yieldDeployment);

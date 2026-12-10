@@ -21,6 +21,7 @@ import type {
     IWithdrawalQuoteResponse,
 } from "../relayer.types";
 import type { Gas, Wei } from "../quote/evm/unit.types";
+import type { SwapDeposit } from "../quote/evm/relay_gas_budget";
 import type { EvmAddress } from "../config/evm/evm.types";
 import { SignedTransferFeeCommitmentDto, SignedSwapFeeCommitmentDto, SignedWithdrawalFeeCommitmentDto } from "./evm.fee-commitment.dto";
 
@@ -60,6 +61,26 @@ export class EvmWithdrawalQuoteRequestDto extends createZodDto(zEvmQuoteRequest)
         example: false,
     })
     declare commit: boolean;
+
+    @ApiProperty({
+        description:
+            "Number of input notes the proof will spend (1-5, default 1). Each extra input costs ~250k gas; the fee is priced for this count and a relay whose real gas exceeds the fee is refused.",
+        required: false,
+        minimum: 1,
+        maximum: 5,
+        example: 1,
+    })
+    declare inputs: number;
+
+    @ApiProperty({
+        description:
+            "Number of output notes the proof will create (change + recipient notes, 1-5). Each output beyond the base shape costs ~135k gas. Omitted: one more output per extra input.",
+        required: false,
+        minimum: 1,
+        maximum: 5,
+        example: 1,
+    })
+    declare outputs: number;
 }
 
 export class EvmTransferQuoteRequestDto
@@ -78,6 +99,26 @@ export class EvmTransferQuoteRequestDto
         example: false,
     })
     declare commit: boolean;
+
+    @ApiProperty({
+        description:
+            "Number of input notes the proof will spend (1-5, default 1). Each extra input costs ~250k gas; the fee is priced for this count and a relay whose real gas exceeds the fee is refused.",
+        required: false,
+        minimum: 1,
+        maximum: 5,
+        example: 1,
+    })
+    declare inputs: number;
+
+    @ApiProperty({
+        description:
+            "Number of output notes the proof will create (change + recipient notes, 1-5). Each output beyond the base shape costs ~135k gas. Omitted: one more output per extra input.",
+        required: false,
+        minimum: 1,
+        maximum: 5,
+        example: 1,
+    })
+    declare outputs: number;
 }
 
 export class EvmBatchWithdrawalQuoteRequestDto extends createZodDto(zEvmBatchQuoteRequest) {
@@ -303,6 +344,25 @@ export class EvmSwapQuoteRequestDto extends createZodDto(zEvmSwapQuoteRequest) {
 
     @ApiProperty({ description: "Whether to commit to the quoted fee", example: false })
     declare commit: boolean;
+
+    @ApiProperty({
+        description:
+            "Number of input notes the proof will spend (1-5, default 1). Each extra input costs ~250k gas; the fee is priced for this count and a relay whose real gas exceeds the fee is refused.",
+        required: false,
+        minimum: 1,
+        maximum: 5,
+        example: 1,
+    })
+    declare inputs: number;
+
+    @ApiProperty({
+        description:
+            "Same-chain reshield only: the pool deposit the swap route runs inside its aggregator call — \"pool\" (Entrypoint.deposit, ~0.55M gas) or \"yield\" (PPRouter into a yield share, ~1.05M gas). Send it on both the preliminary and the committed quote; omit it for plain swaps and cross-chain routes. A relay whose real gas exceeds the fee is refused.",
+        required: false,
+        enum: ["pool", "yield"],
+        example: "yield",
+    })
+    declare deposit?: SwapDeposit;
 }
 
 export class EvmSwapQuoteResponseDto extends createZodDto(zSwapQuoteResponse) {

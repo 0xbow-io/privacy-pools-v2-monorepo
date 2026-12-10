@@ -14,6 +14,7 @@ import type {
     IPreparedTxVerifier,
     IRelayerInteractor,
     ITransactOrchestrator,
+    IRelayedTxConfirmer,
     ITxReceiptWaiter,
     Label,
     Note,
@@ -47,6 +48,12 @@ export interface PoolSessionTransferConfig<
     relayerInteractor: IRelayerInteractor<TAddress>;
     /** RPC interactor for waiting on relay submissions. */
     rpcInteractor: ITxReceiptWaiter<TLog>;
+    /**
+     * Confirms relayer-submitted transfers without naming the tx hash to the RPC (see
+     * {@link IRelayedTxConfirmer}). When omitted, the relayer's hash is awaited via
+     * `rpcInteractor.waitForTransactionReceipt` (the EVM default).
+     */
+    relayedTxConfirmer?: IRelayedTxConfirmer<TLog>;
     /** Crypto service for note secret generation. */
     cryptoService: ICryptoService;
     /** Note computation service for note address hash calculation. */
@@ -54,7 +61,7 @@ export interface PoolSessionTransferConfig<
     /** Keystore interactor for resolving recipient viewing keys from EVM addresses. */
     keystoreInteractor: IKeystoreInteractor<TTx, TAddress>;
     /** Payment-request service for recipient-side request management and sender-side fulfillment. */
-    paymentRequestService: IPaymentRequestService;
+    paymentRequestService: IPaymentRequestService<TAddress>;
     /** Verifies prepared transactions target the expected contract/operation before signing. */
     preparedTxVerifier: IPreparedTxVerifier<TTx, TAddress>;
     /** Converts `TAddress` values into the field-sized `Hex` the Poseidon-hash layer expects. */

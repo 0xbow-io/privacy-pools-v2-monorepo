@@ -502,6 +502,20 @@ describe("RelayerInteractor", () => {
             expect(mockHttpClient.post).toHaveBeenCalledOnce();
         });
 
+        it("forward the reshield deposit kind to the relayer and reject unknown kinds", async () => {
+            vi.mocked(mockHttpClient.post).mockResolvedValueOnce({ txCost: "21000", gasPrice: "1", feeAmount: "100" });
+            await interactor.getSwapQuote(mockRelayer, { ...baseSwapParams, commit: false, deposit: "yield" });
+            expect(vi.mocked(mockHttpClient.post).mock.calls[0][1]).toMatchObject({ deposit: "yield" });
+
+            await expect(
+                interactor.getSwapQuote(mockRelayer, {
+                    ...baseSwapParams,
+                    commit: false,
+                    deposit: "bridge" as unknown as "pool",
+                }),
+            ).rejects.toThrow(RelayerRequestFailed);
+        });
+
         it("throw RelayerRequestFailed for a committed quote (commit: true) missing feeCommitment", async () => {
             // The narrowing must not weaken the commit:true path: a committed request
             // whose response drops the signed feeCommitment is still validated against

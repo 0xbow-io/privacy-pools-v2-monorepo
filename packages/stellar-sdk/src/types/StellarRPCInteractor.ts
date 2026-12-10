@@ -2,6 +2,7 @@
 // interfaces/types) — imported directly from the dependency's package entry, matching evm-sdk's
 // identical types/RPCInteractor.ts precedent.
 import type { Hex, ILogger } from "@privacy-pools-v2/core-sdk";
+import type { IStellarRPCInteractor } from "../interfaces/IStellarRPCInteractor.js";
 
 /**
  * A raw Soroban contract event, undecoded — matches `IStellarRPCInteractor.getEvents`'s output.
@@ -81,5 +82,24 @@ export interface SorobanRPCInteractorConfig {
 
 /** Optional dependencies for {@link SorobanRPCInteractor}. */
 export interface SorobanRPCInteractorDependencies {
+    logger?: ILogger;
+}
+
+/** Configuration for {@link StellarRelayedTxConfirmer}. */
+export interface StellarRelayedTxConfirmerConfig {
+    /** RPC interactor whose bulk `getEvents` is polled (never `getTransaction(hash)`). */
+    rpcInteractor: IStellarRPCInteractor;
+    /** The pool contract whose `Transacted` events are scanned. */
+    poolContractId: string;
+    /** Decodes spent nullifiers from pool events — the pool vault interactor. */
+    nullifierExtractor: { extractSpentNullifiers(logs: StellarLog[]): Hex[] };
+    /** Poll interval. Defaults to 2000ms. */
+    pollIntervalMs?: number;
+    /** Give up after this long. Defaults to 120000ms. */
+    timeoutMs?: number;
+}
+
+/** Optional dependencies for {@link StellarRelayedTxConfirmer}. */
+export interface StellarRelayedTxConfirmerDependencies {
     logger?: ILogger;
 }

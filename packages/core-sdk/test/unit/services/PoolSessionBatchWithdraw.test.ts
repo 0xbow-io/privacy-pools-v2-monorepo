@@ -418,6 +418,60 @@ describe("PoolSessionBatchWithdraw", () => {
             );
         });
 
+        it("confirm through the relayedTxConfirmer, never waiting on the relayer's hash", async () => {
+            const confirmedLogs = [
+                {
+                    address: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" as Address,
+                    topics: [] as Hex[],
+                    data: "0x" as Hex,
+                    blockNumber: "0x2" as Hex,
+                    transactionHash: "0xtx" as Hex,
+                    logIndex: 0,
+                },
+            ];
+            const calls: string[] = [];
+            const relayedTxConfirmer = {
+                markSubmission: vi.fn(async () => {
+                    calls.push("mark");
+                    return "0x1" as Hex;
+                }),
+                confirmRelayedTransaction: vi.fn(async () => ({
+                    status: true,
+                    blockNumber: "0x2" as Hex,
+                    txHash: "0xtx" as Hex,
+                    logs: confirmedLogs,
+                })),
+            };
+            vi.mocked(relayerInteractor.relayBatchWithdrawal).mockImplementation(async () => {
+                calls.push("relay");
+                return "0xtx" as Hex;
+            });
+            const service = new PoolSessionBatchWithdraw({
+                orchestrator,
+                noteManager: createMockNoteManager(twoGroupNotes()),
+                relayerInteractor,
+                rpcInteractor,
+                relayedTxConfirmer,
+            });
+            const result = { ...buildResult(), spentNullifiers: ["0x1a", "0x2b"] as Hex[] };
+
+            await service.relayBatchWithdraw(result);
+
+            expect(calls).toEqual(["mark", "relay"]);
+            expect(relayedTxConfirmer.confirmRelayedTransaction).toHaveBeenCalledWith({
+                txHash: "0xtx",
+                spentNullifiers: ["0x1a", "0x2b"],
+                fromCursor: "0x1",
+            });
+            expect(rpcInteractor.waitForTransactionReceipt).not.toHaveBeenCalled();
+            expect(orchestrator.persistBatchNoteUpdates).toHaveBeenCalledWith(
+                result.spentNotes,
+                result.changePendingNotes,
+                "0xtx",
+                { expectedNullifiers: ["0x1a", "0x2b"], receiptLogs: confirmedLogs },
+            );
+        });
+
         it("not persist note updates when the receipt reports failure", async () => {
             const service = new PoolSessionBatchWithdraw({
                 orchestrator,

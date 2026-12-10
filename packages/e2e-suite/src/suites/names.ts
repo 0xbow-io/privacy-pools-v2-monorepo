@@ -17,6 +17,7 @@ export const SUITE_NAMES = [
     "ragequit",
     "paymentRequests",
     "relayerFaults",
+    "relayPrivacy",
     "yield",
 ] as const;
 

@@ -12,6 +12,11 @@ import type { CapabilityMembers } from "./driver.js";
 export const CAPABILITIES = {
     /** Spends can be relayed through a live relayer (relayed withdraw / batch). */
     relayer: "relayed spends through a live relayer",
+    /**
+     * Relayed spends are confirmed without the user's client asking the RPC about the relayer's
+     * transaction hash, which would link the user to it (implies `relayer`).
+     */
+    privateRelayConfirmation: "relayed spends confirmed without looking up the relayer's tx hash",
     /** Gasless `registerAndWithdraw` for an account with no keystore and no gas (implies `relayer`). */
     registerAndWithdraw: "gasless register-and-withdraw",
     /** Signature-derived keys with revocable-key rotation and index discovery. */
@@ -35,7 +40,8 @@ export type Capability = keyof typeof CAPABILITIES;
 /** The runtime list of members each capability owns; `need` uses it to fail loudly on a missing one. */
 export const CAPABILITY_MEMBERS: { [K in Capability]: readonly (keyof CapabilityMembers[K])[] } = {
     relayer: ["relayerUrl", "relayedSession", "withdrawalQuote", "rerouteFeeCommitment", "sendUnrelatedTransaction"],
-    registerAndWithdraw: ["verifyRelayedRegistration", "drainedNativeBalance"],
+    privateRelayConfirmation: ["observedRelayedSession"],
+    registerAndWithdraw: ["verifyRelayedRegistration"],
     keyRotation: ["keysAtIndex"],
     token: ["tokenAsset", "mint"],
     paymentRequests: [],

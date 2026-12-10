@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 import type { IStorageService, NoteManagerState } from "../../../../src/internal.js";
 import {
     InvalidStorageStateError,
+    NoteStatus,
     NoteStorageAdapter,
     STORAGE_KEYS,
 } from "../../../../src/internal.js";
@@ -70,6 +72,48 @@ describe("NoteStorageAdapter", () => {
         it("delegates to storage.delete with NOTE_MANAGER_STATE key", async () => {
             await adapter.clearState();
             expect(mockStorage.delete).toHaveBeenCalledWith(key);
+        });
+    });
+
+    describe("non-EVM address schema", () => {
+        // Stand-in for stellar-sdk's StellarAddressSchema (core-sdk cannot import it).
+        const StrKeySchema = z.string().regex(/^[GC][A-Z2-7]{55}$/);
+        const OWNER = `G${"A".repeat(55)}`;
+        const TOKEN = `C${"A".repeat(55)}`;
+        const STRKEY_STATE: NoteManagerState<string> = {
+            notes: [
+                {
+                    noteAddressHash: `0x${"11".repeat(32)}`,
+                    commitment: "0x02",
+                    value: "0x64",
+                    tokenId: TOKEN,
+                    label: "0x03",
+                    status: NoteStatus.ACTIVE,
+                    ownerAddress: OWNER,
+                    noteSecret: "0x04",
+                    isOwned: true,
+                    createdAtBlock: "0x5",
+                    spentAtBlock: null,
+                    txHash: "0x06",
+                },
+            ] as NoteManagerState<string>["notes"],
+            syncCursor: "0x5" as NoteManagerState["syncCursor"],
+        };
+
+        it("reject strkey-addressed notes under the default EVM schema", async () => {
+            vi.mocked(mockStorage.get).mockResolvedValue(STRKEY_STATE);
+            await expect(adapter.getState()).rejects.toThrow(InvalidStorageStateError);
+        });
+
+        it("load strkey-addressed notes when constructed with the chain's address schema", async () => {
+            const strkeyAdapter = new NoteStorageAdapter<string>(
+                1,
+                mockStorage,
+                "0x0000000000000000000000000000000000000001",
+                StrKeySchema,
+            );
+            vi.mocked(mockStorage.get).mockResolvedValue(STRKEY_STATE);
+            expect(await strkeyAdapter.getState()).toEqual(STRKEY_STATE);
         });
     });
 });

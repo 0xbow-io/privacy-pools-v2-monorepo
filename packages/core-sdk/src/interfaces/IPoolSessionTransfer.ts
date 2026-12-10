@@ -106,7 +106,9 @@ export interface IPoolSessionTransfer<
      * @returns The shareable payment request payload.
      * @throws {PoolSessionTransactBaseError}
      */
-    generatePaymentRequest(params: GeneratePaymentRequestParams): Promise<PaymentRequest>;
+    generatePaymentRequest(
+        params: GeneratePaymentRequestParams<TAddress>,
+    ): Promise<PaymentRequest<TAddress>>;
 
     /**
      * Sender side. Prepares a transfer that fulfills the supplied payment request.
@@ -122,6 +124,6 @@ export interface IPoolSessionTransfer<
      * @throws {PoolSessionKeystoreBaseError} If the spending account has no registered keystore ({@link KeystoreNotRegistered}) or the registration check fails.
      */
     prepareFulfillPaymentRequest(
-        params: FulfillPaymentRequestParams,
+        params: FulfillPaymentRequestParams<TAddress>,
     ): Promise<PrepareTransferResult<TTx, TAddress>>;
 }

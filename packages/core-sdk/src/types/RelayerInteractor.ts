@@ -141,6 +141,19 @@ export interface TransferQuoteParams<TAddress = Address> {
     asset: TAddress;
     /** Whether to commit to the quote. */
     commit: boolean;
+    /**
+     * Number of input notes the proof will spend (1..MAX_INPUTS, default 1). The relayer
+     * prices ~250k gas per input beyond the first; a proof spending more inputs than quoted
+     * is refused at relay time. Relayers that predate the field ignore it.
+     */
+    inputs?: number;
+    /**
+     * Number of output notes the proof will create (change + recipient notes, 1..MAX_OUTPUTS;
+     * see `ITransactOrchestrator.previewOutputCount`). The relayer prices ~135k gas per output
+     * beyond the action's base shape; omitted = one more output per extra input. Not sent on
+     * swap quotes.
+     */
+    outputs?: number;
 }
 
 /**
@@ -427,7 +440,7 @@ export type RelayAndAnnounceRelayParams<TAddress = Address> = WithdrawalRelayPar
  * Parameters for requesting a swap fee quote from a relayer, generic over the chain's address
  * type `TAddress`. Extends TransferQuoteParams with swap-specific fields.
  */
-export type SwapQuoteParams<TAddress = Address> = TransferQuoteParams<TAddress> & {
+export type SwapQuoteParams<TAddress = Address> = Omit<TransferQuoteParams<TAddress>, "outputs"> & {
     /** The recipient address for the swap output. */
     recipient: TAddress;
     /** Fallback address for cross-chain bridge failure refunds. Defaults to recipient if omitted. */
@@ -472,6 +485,15 @@ export type SwapQuoteParams<TAddress = Address> = TransferQuoteParams<TAddress> 
      * `RelaySwapDustRescue.destinationChainId`.
      */
     dustRescue?: RelaySwapDustRescue<TAddress>;
+    /**
+     * Same-chain reshield only: the pool deposit the swap route runs inside its aggregator call
+     * — `"pool"` (Entrypoint.deposit, ~0.55M gas) or `"yield"` (through a PPRouter into a yield
+     * share, ~1.05M gas) — so the relayer prices that gas. Must be the same on the preliminary
+     * and the committed quote (the committed fee is bounded by the preliminary one). Omit for
+     * plain swaps and cross-chain routes. Under-declaring gets the relay refused by the relayer's
+     * fee check; relayers predating the field ignore it.
+     */
+    deposit?: "pool" | "yield";
 };
 
 /**

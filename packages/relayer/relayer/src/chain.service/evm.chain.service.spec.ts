@@ -1,4 +1,5 @@
 import { Test, TestingModule } from "@nestjs/testing";
+import { DEFAULT_RELAY_GAS_BUDGETS } from "../quote/evm/relay_gas_budget";
 import {
     ContractFunctionExecutionError,
     ContractFunctionRevertedError,
@@ -38,6 +39,7 @@ describe("EVM chain service.", () => {
         feeReceiverAddress: jest.fn(),
         signerPrivateKey: jest.fn(),
         relayGasCapMultiplier: jest.fn().mockReturnValue(3n),
+        relayGasBudgets: jest.fn().mockReturnValue(DEFAULT_RELAY_GAS_BUDGETS),
         isFeeReceiverSameAsSigner: jest.fn(),
         flatFeeAmount: jest.fn(),
         chainConfig: jest.fn().mockReturnValue({ name: "anvil" }),

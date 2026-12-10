@@ -1,7 +1,3 @@
-import { randomUUID } from "crypto";
-import { mkdir, readFile, rename, writeFile } from "fs/promises";
-import { dirname, join } from "path";
-
 import type { FileStorageServiceConfig, IStorageService } from "../../internal.js";
 import {
     InvalidStorageFilename,
@@ -14,10 +10,15 @@ import {
  * File path: `{dirPath}/{filename}.json`.
  * Writes are atomic: data is written to a `.tmp` file first, then renamed
  * so a crash mid-write leaves the previous file intact.
+ *
+ * `node:crypto`/`node:fs/promises`/`node:path` are imported lazily (on first use, not at module
+ * top level) so a browser bundle that merely includes core-sdk never evaluates them and needs no
+ * stubs — only a Node caller that actually constructs this service and reads/writes reaches them.
+ * (`webpackIgnore` keeps webpack from trying to resolve them for the browser build.)
  */
 export class FileStorageService implements IStorageService {
-    private readonly filePath: string;
-    private readonly tmpPath: string;
+    private readonly dirPath: string;
+    private readonly filename: string;
     /**
      * Serializes concurrent write operations to prevent lost updates.
      *
@@ -42,8 +43,8 @@ export class FileStorageService implements IStorageService {
         if (!SAFE_STORAGE_FILENAME_PATTERN.test(filename)) {
             throw new InvalidStorageFilename(filename);
         }
-        this.filePath = join(dirPath, `${filename}.json`);
-        this.tmpPath = join(dirPath, `${filename}.json.tmp`);
+        this.dirPath = dirPath;
+        this.filename = filename;
     }
 
     /** @inheritdoc IStorageService.get */
@@ -96,9 +97,10 @@ export class FileStorageService implements IStorageService {
     }
 
     private async readStore(): Promise<Record<string, unknown>> {
+        const { fs, filePath } = await this.node();
         let content: string;
         try {
-            content = await readFile(this.filePath, "utf-8");
+            content = await fs.readFile(filePath, "utf-8");
         } catch (e) {
             if ((e as NodeJS.ErrnoException).code === "ENOENT") return {};
             throw e;
@@ -141,22 +143,35 @@ export class FileStorageService implements IStorageService {
      * @throws {UnreadableStorageFile} When the file cannot be moved aside.
      */
     private async setAsideUnparseableStore(): Promise<void> {
+        const { fs, crypto, filePath } = await this.node();
         try {
-            await rename(this.filePath, `${this.filePath}.corrupt-${Date.now()}-${randomUUID()}`);
+            await fs.rename(filePath, `${filePath}.corrupt-${Date.now()}-${crypto.randomUUID()}`);
         } catch (error) {
             // Already gone: something else preserved or removed it, so the empty answer
             // this read is about to give is accurate and nothing is at risk.
             if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
             throw new UnreadableStorageFile(
-                this.filePath,
+                filePath,
                 error instanceof Error ? error.message : String(error),
             );
         }
     }
 
     private async writeStore(store: Record<string, unknown>): Promise<void> {
-        await mkdir(dirname(this.filePath), { recursive: true });
-        await writeFile(this.tmpPath, JSON.stringify(store), "utf-8");
-        await rename(this.tmpPath, this.filePath);
+        const { fs, path, filePath, tmpPath } = await this.node();
+        await fs.mkdir(path.dirname(filePath), { recursive: true });
+        await fs.writeFile(tmpPath, JSON.stringify(store), "utf-8");
+        await fs.rename(tmpPath, filePath);
+    }
+
+    /** Lazily loads the Node built-ins (see the class doc) and resolves this store's paths. */
+    private async node() {
+        const [crypto, fs, path] = await Promise.all([
+            import(/* webpackIgnore: true */ "node:crypto"),
+            import(/* webpackIgnore: true */ "node:fs/promises"),
+            import(/* webpackIgnore: true */ "node:path"),
+        ]);
+        const filePath = path.join(this.dirPath, `${this.filename}.json`);
+        return { crypto, fs, path, filePath, tmpPath: `${filePath}.tmp` };
     }
 }

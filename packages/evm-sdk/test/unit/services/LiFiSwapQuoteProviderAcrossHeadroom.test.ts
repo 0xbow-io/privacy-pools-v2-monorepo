@@ -1,6 +1,5 @@
-import { getContractCallsQuote } from "@lifi/sdk";
 import type { Hex } from "viem";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import type { SwapAndDepositQuoteRequest } from "../../../src/internal.js";
 import { LiFiSwapQuoteProvider, SwapQuoteFailed } from "../../../src/internal.js";
@@ -19,12 +18,10 @@ import {
     TX_FULL,
     TX_REDUCED,
 } from "../helpers/acrossTestCalldata.js";
+import { lifiApi } from "../helpers/lifiApi.js";
 
-vi.mock("@lifi/sdk", () => ({
-    createClient: vi.fn(() => ({})),
-    getQuote: vi.fn(),
-    getContractCallsQuote: vi.fn(),
-}));
+const api = lifiApi();
+const provider = () => new LiFiSwapQuoteProvider({}, { fetch: api.fetch });
 
 const DIAMOND = "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE";
 
@@ -122,11 +119,11 @@ const reducedSwapStep = (data: Hex = reducedSwapTx, to?: string) =>
 
 describe("LiFiSwapQuoteProvider Across fill headroom", () => {
     beforeEach(() => {
-        vi.mocked(getContractCallsQuote).mockReset();
+        api.contractCalls.mockReset();
     });
 
     it("lower the delivery and the deposit budget when the deposit follows the bridge", async () => {
-        vi.mocked(getContractCallsQuote).mockResolvedValueOnce(
+        api.contractCalls.mockResolvedValueOnce(
             lifiStep(directTx, {
                 fromAmount: 1_000_000n,
                 toAmount: 990_000n,
@@ -135,9 +132,9 @@ describe("LiFiSwapQuoteProvider Across fill headroom", () => {
                 callAmount: 990_000n,
             }) as never,
         );
-        const quote = await new LiFiSwapQuoteProvider({}).getSwapAndDepositQuote(request());
+        const quote = await provider().getSwapAndDepositQuote(request());
 
-        expect(getContractCallsQuote).toHaveBeenCalledTimes(1);
+        expect(api.contractCalls).toHaveBeenCalledTimes(1);
         // 20_000 gas fee * 990_000 / 1_000_000 * 50%
         expect(quote.destinationCallAmount).toBe("980100");
         expect(quote.toAmount).toBe("980100");
@@ -150,13 +147,13 @@ describe("LiFiSwapQuoteProvider Across fill headroom", () => {
     });
 
     it("combine a second quote when LiFi swaps on the destination before the deposit", async () => {
-        vi.mocked(getContractCallsQuote)
+        api.contractCalls
             .mockResolvedValueOnce(fullSwapStep as never)
             .mockResolvedValueOnce(reducedSwapStep() as never);
-        const quote = await new LiFiSwapQuoteProvider({}).getSwapAndDepositQuote(request());
+        const quote = await provider().getSwapAndDepositQuote(request());
 
-        expect(getContractCallsQuote).toHaveBeenCalledTimes(2);
-        const [first, second] = vi.mocked(getContractCallsQuote).mock.calls.map((c) => c[1]);
+        expect(api.contractCalls).toHaveBeenCalledTimes(2);
+        const [first, second] = api.contractCalls.mock.calls.map((c) => c[0]);
         // 20_000 * 1_000_000 / 1_000_000 * 50% off the input, nothing else changes.
         expect(second).toEqual({ ...first, fromAmount: "990000" });
 
@@ -172,13 +169,11 @@ describe("LiFiSwapQuoteProvider Across fill headroom", () => {
     });
 
     it("re-quote in fromAmount mode, dropping toAmount, when the first quote targeted an output", async () => {
-        vi.mocked(getContractCallsQuote)
+        api.contractCalls
             .mockResolvedValueOnce(fullSwapStep as never)
             .mockResolvedValueOnce(reducedSwapStep() as never);
-        await new LiFiSwapQuoteProvider({}).getSwapAndDepositQuote(
-            request({ netFromAmount: undefined }),
-        );
-        const [first, second] = vi.mocked(getContractCallsQuote).mock.calls.map((c) => c[1]);
+        await provider().getSwapAndDepositQuote(request({ netFromAmount: undefined }));
+        const [first, second] = api.contractCalls.mock.calls.map((c) => c[0]);
         expect(first).toHaveProperty("toAmount", "985000");
         expect(second).not.toHaveProperty("toAmount");
         const { toAmount: _t, ...rest } = first as unknown as Record<string, unknown>;
@@ -186,7 +181,7 @@ describe("LiFiSwapQuoteProvider Across fill headroom", () => {
     });
 
     it("refuse when the re-quote goes through another router", async () => {
-        vi.mocked(getContractCallsQuote)
+        api.contractCalls
             .mockResolvedValueOnce(fullSwapStep as never)
             .mockResolvedValueOnce(
                 reducedSwapStep(
@@ -194,18 +189,18 @@ describe("LiFiSwapQuoteProvider Across fill headroom", () => {
                     "0x9999999999999999999999999999999999999999",
                 ) as never,
             );
-        await expect(
-            new LiFiSwapQuoteProvider({}).getSwapAndDepositQuote(request()),
-        ).rejects.toBeInstanceOf(SwapQuoteFailed);
+        await expect(provider().getSwapAndDepositQuote(request())).rejects.toBeInstanceOf(
+            SwapQuoteFailed,
+        );
     });
 
     it("refuse when the re-quote takes another bridge", async () => {
-        vi.mocked(getContractCallsQuote)
+        api.contractCalls
             .mockResolvedValueOnce(fullSwapStep as never)
             .mockResolvedValueOnce(reducedSwapStep("0x12345678") as never);
-        await expect(
-            new LiFiSwapQuoteProvider({}).getSwapAndDepositQuote(request()),
-        ).rejects.toBeInstanceOf(SwapQuoteFailed);
+        await expect(provider().getSwapAndDepositQuote(request())).rejects.toBeInstanceOf(
+            SwapQuoteFailed,
+        );
     });
 
     it.each([
@@ -214,26 +209,24 @@ describe("LiFiSwapQuoteProvider Across fill headroom", () => {
         ["refund address", { refund: SRC_TOKEN }],
         ["fallback", { payloadReceiver: SRC_TOKEN }],
     ] as const)("refuse when the re-quote has a different %s", async (_, o) => {
-        vi.mocked(getContractCallsQuote)
-            .mockResolvedValueOnce(fullSwapStep as never)
-            .mockResolvedValueOnce(
-                reducedSwapStep(
-                    acrossTx({
-                        txId: TX_REDUCED,
-                        minAmount: 990_000n,
-                        outputAmount: 980_100n,
-                        swaps: [dexSwap(980_100n), ourCall(975_000n)],
-                        ...o,
-                    }),
-                ) as never,
-            );
-        await expect(
-            new LiFiSwapQuoteProvider({}).getSwapAndDepositQuote(request()),
-        ).rejects.toBeInstanceOf(SwapQuoteFailed);
+        api.contractCalls.mockResolvedValueOnce(fullSwapStep as never).mockResolvedValueOnce(
+            reducedSwapStep(
+                acrossTx({
+                    txId: TX_REDUCED,
+                    minAmount: 990_000n,
+                    outputAmount: 980_100n,
+                    swaps: [dexSwap(980_100n), ourCall(975_000n)],
+                    ...o,
+                }),
+            ) as never,
+        );
+        await expect(provider().getSwapAndDepositQuote(request())).rejects.toBeInstanceOf(
+            SwapQuoteFailed,
+        );
     });
 
     it("leave a Stargate route as LiFi built it", async () => {
-        vi.mocked(getContractCallsQuote).mockResolvedValueOnce(
+        api.contractCalls.mockResolvedValueOnce(
             lifiStep(directTx, {
                 fromAmount: 1_000_000n,
                 toAmount: 990_000n,
@@ -243,14 +236,14 @@ describe("LiFiSwapQuoteProvider Across fill headroom", () => {
                 tool: "stargateV2",
             }) as never,
         );
-        const quote = await new LiFiSwapQuoteProvider({}).getSwapAndDepositQuote(request());
-        expect(getContractCallsQuote).toHaveBeenCalledTimes(1);
+        const quote = await provider().getSwapAndDepositQuote(request());
+        expect(api.contractCalls).toHaveBeenCalledTimes(1);
         expect(quote.transactionData).toBe(directTx);
         expect(quote.destinationCallAmount).toBe("990000");
     });
 
     it("leave a same-chain route as LiFi built it", async () => {
-        vi.mocked(getContractCallsQuote).mockResolvedValueOnce(
+        api.contractCalls.mockResolvedValueOnce(
             lifiStep(directTx, {
                 fromAmount: 1_000_000n,
                 toAmount: 990_000n,
@@ -260,10 +253,10 @@ describe("LiFiSwapQuoteProvider Across fill headroom", () => {
                 fromChainId: 56,
             }) as never,
         );
-        const quote = await new LiFiSwapQuoteProvider({}).getSwapAndDepositQuote(
+        const quote = await provider().getSwapAndDepositQuote(
             request({ fromChainId: 56 } as Partial<SwapAndDepositQuoteRequest>),
         );
-        expect(getContractCallsQuote).toHaveBeenCalledTimes(1);
+        expect(api.contractCalls).toHaveBeenCalledTimes(1);
         expect(quote.transactionData).toBe(directTx);
     });
 });

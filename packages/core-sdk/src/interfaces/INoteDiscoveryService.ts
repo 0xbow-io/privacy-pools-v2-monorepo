@@ -89,7 +89,10 @@ export interface INoteDiscoveryService<TAddress = Address> {
      * @returns Array of discovered notes with `paymentId` populated and `contact` null.
      * @throws {NoteDiscoveryServiceBaseError}
      */
-    scanPaymentRequests(events: NoteEvent[], requests: PaymentRequestRecord[]): DiscoveredNote[];
+    scanPaymentRequests(
+        events: NoteEvent[],
+        requests: PaymentRequestRecord<TAddress>[],
+    ): DiscoveredNote[];
 
     /**
      * Scans Note events for stealth-owned deposits — currently only produced by the

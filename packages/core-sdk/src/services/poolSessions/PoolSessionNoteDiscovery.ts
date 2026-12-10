@@ -124,7 +124,7 @@ export class PoolSessionNoteDiscovery<
     private readonly addressFieldConverter: IAddressFieldConverter<TAddress>;
     private readonly aspDataProvider: IASPDataProvider;
     private readonly aspClient: IASPClient;
-    private readonly paymentRequestService: IPaymentRequestService;
+    private readonly paymentRequestService: IPaymentRequestService<TAddress>;
     private readonly logger?: ILogger;
 
     /**

@@ -1055,6 +1055,16 @@ describe("PoolSessionWithdrawAndSwap", () => {
             ).rejects.toThrow("extraGas is not supported for cross-chain swaps");
         });
 
+        it("declare the input-note count on both relayer quotes, and omit it without notes", async () => {
+            await service.prepareSwapQuote({ ...baseQuoteParams(), inputCommitments: ["0x01", "0x02", "0x03"] as Hash[] });
+            const calls = vi.mocked(relayerInteractor.getSwapQuote).mock.calls;
+            expect(calls.map(([, q]) => q.inputs)).toEqual([3, 3]);
+
+            vi.mocked(relayerInteractor.getSwapQuote).mockClear();
+            await service.prepareSwapQuote(baseQuoteParams());
+            for (const [, q] of vi.mocked(relayerInteractor.getSwapQuote).mock.calls) expect(q.inputs).toBeUndefined();
+        });
+
         it("forward extraGas to both relayer quotes and accept the relayer-funded top-up in the routing", async () => {
             await service.prepareSwapQuote({ ...baseQuoteParams(), extraGas: true });
 

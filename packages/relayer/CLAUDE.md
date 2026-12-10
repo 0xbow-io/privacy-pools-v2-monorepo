@@ -8,9 +8,10 @@ This file resolves the dangling CONV-3 reference in `docs/FEATURE_BEST_PRACTICES
 It documents the conventions **already in force** across the relayer (inferred from
 the codebase); it is descriptive, not aspirational.
 
-**One deliberate exception:** §4b (Operator Alerts) is a convention introduced by the
-alert-system change (2026-10-16), not yet in long-standing force. Revisit it once the
-dispatcher has been live for a release or two.
+**Two deliberate exceptions:** §4b (Operator Alerts) and §4c (Operator Reports) are conventions
+introduced by the alert-system change (2026-10-16) and the Telegram report-bot change (2026-10-22)
+respectively, not yet in long-standing force. Revisit each once its feature has been live for a
+release or two.
 
 ## Pre-Flight Checklist
 
@@ -115,8 +116,12 @@ operating at all. A `turbo` record also pages the operators through the alert tr
 (`src/logger/alert-transport.ts`); any other record can opt in with `{ alert: true }` (see §4b).
 
 A transaction whose gas estimate exceeds the relayer's broadcast cap
-(`relay_gas_cap_multiplier` × the priced gas in `src/quote/evm/relay_gas_budget.ts`)
-is a client fault too: `EVMChainService.writeWithGasCap` rejects it with a 400
+(`relay_gas_cap_multiplier` × the chain's priced gas for that action: `RELAY_GAS_BUDGET` in
+`src/quote/evm/relay_gas_budget.ts`, calibrated on prod relays in `eth_estimateGas` units,
+resolved per chain through
+`EvmConfigService.relayGasBudgets()` — the chain's `gas_budget` config, `scale_bps` × every
+scalable action plus exact per-action `overrides`, env `GAS_BUDGET_SCALE_BPS_EVM_<id>` /
+`GAS_BUDGET_OVERRIDES_EVM_<id>`) is a client fault too: `EVMChainService.writeWithGasCap` rejects it with a 400
 before anything is signed. An accepted transaction is sent with gas limit
 `relayGasLimit(estimate, cap)` = estimate + `RELAY_GAS_HEADROOM_BPS` (5%), never above the
 cap; the over-cap check still compares the raw estimate. (The bare estimate is the minimum
@@ -128,7 +133,76 @@ the per chain+signer `withSignerLock`, runs the stuck-nonce check, applies the
 `MIN_PRIORITY_FEE_WEI` tip floor and sends with an explicitly assigned nonce (viem's
 `nonceManager` is not used; see `docs/tech-design/relayer/stuck-nonce-reconciliation.md`).
 Never a bare `walletClient.writeContract(request)` / `sendTransaction`. Any new gas
-constant belongs in `relay_gas_budget.ts` so the quote and the cap stay in sync.
+constant belongs in `relay_gas_budget.ts` so the quote and the cap stay in sync, and both the
+quote (fee) and the chain service (cap, fee check) MUST read it through the chain's
+`RelayGasBudgets` (never `RELAY_GAS_BUDGET` or the default-chain helpers directly), so a chain's
+`gas_budget` overlay applies to all three. A chain whose paths burn more gas than mainnet gets
+a `gas_budget` entry (Base, 2026-11-19), not a higher global number, which would overcharge mainnet.
+
+Budgets are in `eth_estimateGas` units, NOT receipt `gasUsed`: the cap and the strict fee check
+(`assertFeeCoversGas`) compare against the estimate, which runs above gasUsed (~1.02× transfers
+and plain relays, ~1.08× / max 1.11× PPRouter withdrawals, ~1.13× / max 1.25× swaps). The old
+gasUsed-calibrated numbers refused ~31% of 1-input mainnet yield withdrawals (prod, 2026-11-20..22).
+Calibrate with `scripts/relay-gas-samples.ts --estimate` (re-estimates each successful tx at its
+parent block into `estGas`); each one-input budget = sample estimate max + ~3-4% (2026-11-22, 1303
+prod relays).
+
+Every budget is sized for ONE input note and the action's base outputs (`RELAY_BASE_OUTPUTS`:
+transfer 2 — change + recipient, withdrawal 1 — change); note count is what moves gas, the same
+on every chain (2026-11-19 least-squares fit, 6 prod chains: transfer +104k/input +123k/output,
+yield withdraw +105k/+118k, plain relay +84k/+150k). `RelayGasBudgets.withNotes(base,
+baseOutputs, inputs, outputs?)` = base + `extraInput` (110k, scalable) × (inputs − 1) +
+`extraOutput` (135k, scalable) × max(0, outputs − baseOutputs), counts clamped to
+`MAX_RELAY_INPUTS` / `MAX_RELAY_OUTPUTS` (5); fewer outputs than the base are not discounted, and
+omitted `outputs` = baseOutputs + inputs − 1 (the common shape, ≈ +245k per extra input).
+`shieldedTransfer(inputs, outputs?)` and `relay(yieldShare, inputs, outputs?)` apply it;
+`relaySwap(b2, yieldShareInput, inputs, deposit?)` takes no outputs (swap gas is route-driven; swaps are
+intentionally left out). Backtest of 1299 prod relays in estimate units: every non-swap relay
+on every chain is covered (worst estimate/budget 0.97, median 0.87); 99.2% overall (90.0% with the
+gasUsed-calibrated budgets), the misses long-route swaps / reshields. `deposit` (`SWAP_DEPOSIT_KINDS`:
+`"pool"` / `"yield"`) adds `reshieldDepositSurcharge` (650k) / `reshieldYieldDepositSurcharge`
+(1.2M, both scalable, estimate units) for a same-chain reshield whose route deposits into the pool inside the
+aggregator call (2026-11-21 callTracer sample, 225 prod relaySwaps: Entrypoint.deposit leg 480k
+median / 535k p90, PPRouter yield deposit 940k / 1.01M gasUsed, ×~1.13 to estimate; flat pricing covered 78% of swaps, 94%
+with the surcharge). The quote prices the request's
+optional `inputs` (`zQuoteInputs`, int 1..5, default 1, on transfer / send / receive / swap
+requests), `outputs` (`zQuoteOutputs`, int 1..5, optional, on transfer / send / receive only)
+and `deposit` (swap only, optional — a client hint like `inputs`; the SDK sends it on both the
+preliminary and committed quote, since it bounds committedFee ≤ prelimFee + 0.3%),
+not batch — batch items stay one input each because the batch commitment signs one per-item
+relayCost; the chain service passes the proof's real
+`parsedPubSignals.nullifierHashes.length` and `parsedPubSignals.outputCommitments.length` to
+both the cap and the fee check. Never derive the relay-time note counts from a client-supplied
+field (e.g. `outputCommitmentNumber`). Likewise the relay-time `deposit` is
+`routeDeposit(swapCalldata, entrypoint, allowedProcessors)` over the committed, proof-bound
+calldata ("yield" if it names an allowed PPRouter, else "pool" if it names the chain's
+Entrypoint, case-insensitive), never the quote request's field; a cross-chain route naming the
+same CREATE2 Entrypoint on the destination reads as "pool", which raises the cap, never the fee.
+
+A relay whose committed fee no longer covers its cost is also a client fault (stale
+quote): after the gas-cap check, `writeWithGasCap` runs `assertFeeCoversGas` — cost =
+estimate × `expectedGasPrice` (latest base fee + `max(eth_maxPriorityFeePerGas,
+MIN_PRIORITY_FEE_WEI)`, `eth_gasPrice` without a base fee) + the request's `msg.value`
+(extraGas / swap `nativeGas`) — and rejects with a 400 before anything is signed when `committedFeeWei < cost`. Strict, no
+tolerance; it is also what makes an under-declared `inputs` / `outputs` / `deposit` harmless (the relay is refused, the
+relayer never underpaid). The message has four endings: estimate above the chain's budget for
+the action at the proof's note counts ("This transaction needs G gas but the relayer prices it at
+B gas on this chain, so a new quote will not cover it until the relayer's gas budget is raised.
+Request a new quote and retry later.") — an operator fault a re-quote cannot fix; within budget
+and the proof spends N > 1 inputs or creates M > 2 outputs ("This proof spends N input notes into
+M output notes; if the quote was requested without `inputs: N, outputs: M` (older SDKs price one
+input), request a new quote with them and retry. Otherwise gas prices have moved since the quote — request a new quote and retry."); within budget
+for a RelaySwaps action otherwise ("If this is a same-chain reshield and the quote was requested
+without `deposit` (older SDKs do not send it), request a new quote with it and retry. Otherwise
+gas prices have moved since the quote — request a new quote and retry."); or otherwise
+"Gas prices have moved since the quote — request a new quote and retry."
+Quotes are priced at the same `expectedGasPrice` (`EVMChainService.getGasPrice()`,
+cached 15s), never bare `eth_gasPrice`, so a fresh quote passes unless gas moves.
+Every relay broadcast MUST pass a `committedFeeWei` to `writeWithGasCap`: the signed
+commitment's fee (summed item fees for a batch) valued in native wei at relay time by
+`EvmQuoteService.feeInNativeWei` (same rate path as the quote, rounded down). Only
+`sendRawTransaction` (dust-rescue forwarding, not user-paid) skips the check.
+A single refusal never pages; a burst on one chain does (§4b, `relay.feeBelowCost.<chainId>`).
 
 ```ts
 if (processorAddress !== undefined && !this.config.isAllowedProcessor(processorAddress)) {
@@ -156,11 +230,52 @@ design in `docs/tech-design/relayer/alert-dispatcher.md`). The wiring is the Win
   severity `warn`. Plain `error`/`warn` never page.
 - **`dedupKey` must be stable** per fault class (e.g. `dustRescue.<chainId>`, `relayer.lowBalance.<chainId>`), never derived from
   free text, ids or amounts; it keys the dispatcher's cooldown.
+- **Threshold alerts** for client-fault errors: a single client fault never pages; a burst may
+  (e.g. 5 fee-below-cost refusals per chain in 10 min -> `relay.feeBelowCost.<chainId>`). The
+  counter is in-process (per instance), not fleet-wide.
 - **Never log secrets.** Alert text is redacted before leaving the process, but don't rely on it.
 - **Never call the Winston logger (`FATLogger`) from inside the alert path**
   (`alert-publisher.ts`, `alert-transport.ts`): it would re-enter the transport and can loop if
   Pub/Sub itself is failing. Those files report their own failures with plain `console.error`.
 - **Kill switch:** `RELAYER_ALERTS_DISABLED=true` (and `NODE_ENV=test`) disables publishing.
+
+## 4c. Operator Reports (Telegram Command Bot)
+
+> **Deliberate exception to this file's "descriptive, not aspirational" rule and to §(Request
+> scope)'s per-chain request-scoping convention.** Introduced by the Telegram report-bot change
+> (2026-10-22); design in `docs/tech-design/relayer/relayer-reports.md`. Revisit once that feature
+> has been live for a release or two.
+
+On-demand, read-only operator queries over Telegram (`/native_asset_balances`,
+`/current_profit_margins`), answered by the relayer and delivered to the same Telegram chat the
+alert path pages into (Pub/Sub `relayer-reports` -> `alert-dispatcher` -> Telegram, the reverse
+direction of §4b's pipe). No signer key is ever used anywhere in this path — only public
+addresses and read-only RPC calls.
+
+- **`TelegramWebhookController`** (`telegram/telegram-webhook.controller.ts`) is the only new
+  PUBLIC route this change adds — on the relayer itself (already public), never on
+  `alert-dispatcher` (stays fully private). Auth is Telegram's own `secret_token` header plus an
+  authorized-chat-id check, both app-level (Cloud Run IAM can't gate one route on an otherwise
+  public service).
+- **`ReportsService`** (`report/reports.service.ts`) is deliberately NOT request-scoped and NOT
+  chain-bound, unlike every other relayer service — a report command fans out across every
+  configured chain of every type in one pass, so it can't be answered by the usual
+  one-chain-per-request pattern. It synthesizes its own request-scoped context per chain; see that
+  file and `report/report.module.ts`'s `FakeChainRequest` for the mechanism, and
+  `report/context-threading.spec.ts` for a standalone proof of it.
+- **`IReportService`/`REPORT_SERVICE`** mirrors `IRelayService`/`RELAY_SERVICE`'s per-chain-type
+  resolution exactly (one implementation per `ChainType`, resolved lazily via `ModuleRef`). Adding a
+  new report command means adding a method to `IReportService` and implementing it per chain type —
+  `NotImplementedException` is an acceptable, honest implementation for a chain type with no model
+  for that command yet (see `StellarReportService`/`StarknetReportService`).
+- **Never fails relayer boot.** `TelegramConfigService` treats missing/invalid env config as
+  "webhook permanently disabled," not a thrown error — this lives inside the main relayer process,
+  so a misconfigured optional feature must never take the whole service down the way
+  `AlertDispatcherConfigService` intentionally can for its own, dedicated service.
+- **Fire-and-forget, same as alert publishing.** The webhook handler acks before gathering
+  anything; `ReportsService.handle(...)` is never awaited by its caller.
+- **Kill switch:** `RELAYER_REPORTS_DISABLED=true` (and `NODE_ENV=test`) disables publishing;
+  unsetting `TELEGRAM_WEBHOOK_SECRET`/`TELEGRAM_AUTHORIZED_CHAT_ID` disables the webhook itself.
 
 ## 5. Constructor Dependency Order (Logger First)
 

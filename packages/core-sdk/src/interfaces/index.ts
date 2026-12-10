@@ -12,6 +12,7 @@ export type { INoteManager } from "./INoteManager.js";
 export type { INoteDiscoveryService } from "./INoteDiscoveryService.js";
 export type { IPoolSessionNoteDiscovery } from "./IPoolSessionNoteDiscovery.js";
 export type { ITxReceiptWaiter } from "./ITxReceiptWaiter.js";
+export type { IRelayedTxConfirmer } from "./IRelayedTxConfirmer.js";
 export type { IRPCInteractor } from "./IRPCInteractor.js";
 export type { IEntrypointChainAdapter } from "./IEntrypointChainAdapter.js";
 export type { IEntrypointInteractor } from "./IEntrypointInteractor.js";

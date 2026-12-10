@@ -14,7 +14,7 @@ import { RateProvider } from "../../rate_provider/rate_types";
 import { RateProviderService } from "../../rate_provider/rate_provider.service";
 import { decodeRelaySwapRouting } from "../../relay/evm/swap_routing_abi";
 import { YieldZapRegistry } from "../../rate_provider/yield_zap_registry";
-import { RELAY_GAS_BUDGET } from "./relay_gas_budget";
+import { DEFAULT_RELAY_GAS_BUDGETS, RELAY_GAS_BUDGET, RelayGasBudgets } from "./relay_gas_budget";
 
 // const ANVIL_FIRST_PKEY: Hex = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
 const ANVIL_FIRST_ADDRESS: Address = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
@@ -78,6 +78,7 @@ describe("EvmQuoteService", () => {
             decimals: 18,
         });
         mockConfigService.flatFeeAmount.mockReturnValue(TEST_FLAT_FEE_AMOUNT);
+        mockConfigService.relayGasBudgets.mockReturnValue(DEFAULT_RELAY_GAS_BUDGETS);
         mockConfigService.processorAddress.mockImplementation((op) =>
             op === "transfer" ? ANVIL_FIRST_ADDRESS : TEST_RELAY_CONTRACT
         );
@@ -432,6 +433,16 @@ describe("EvmQuoteService", () => {
             await expect(service.quoteInNativeToken(PP_USDC_ADDRESS)).rejects.toThrow(/previewRedeem\(1 share\) returned 0/);
         });
 
+        it("pages the operator (alert, per-chain dedupKey) when previewRedeem is 0", async () => {
+            mockChainService.readContract.mockResolvedValue(0n);
+            const logger = module.get(FATLoggerService) as unknown as ReturnType<typeof createMockLogger>;
+            await expect(service.quoteInNativeToken(PP_USDC_ADDRESS)).rejects.toThrow();
+            expect(logger.error).toHaveBeenCalledWith(expect.stringContaining("previewRedeem(1 share) returned 0"), {
+                alert: true,
+                dedupKey: expect.stringMatching(/^quote\.previewRedeemZero\./),
+            });
+        });
+
         it("prices a native-mode wrapper (ppETH over WETH) as previewRedeem(1 share) worth of native — no rate provider", async () => {
             const WETH = { address: getAddress("0x0000000000000000000000000000000000000c02"), ticker: "WETH", quoter: RateProvider.NATIVE, decimals: 18 };
             const PP_ETH = { ...PP_USDC, ticker: "ppETH", underlying: WETH.address };
@@ -456,6 +467,11 @@ describe("EvmQuoteService", () => {
                 address.toLowerCase() === CHAINED_ADDRESS.toLowerCase() ? CHAINED : PP_USDC
             );
             await expect(service.quoteInNativeToken(CHAINED_ADDRESS)).rejects.toThrow(/chained wrappers are not supported/);
+            const logger = module.get(FATLoggerService) as unknown as ReturnType<typeof createMockLogger>;
+            expect(logger.error).toHaveBeenCalledWith(expect.stringContaining("chained wrappers are not supported"), {
+                alert: true,
+                dedupKey: expect.stringMatching(/^quote\.underlyingMisconfigured\./),
+            });
             expect(mockChainService.readContract).not.toHaveBeenCalled();
         });
     });
@@ -506,6 +522,27 @@ describe("EvmQuoteService", () => {
                     false
                 )
             ).rejects.toThrow(/No native asset configured/);
+        });
+
+        it("pages the operator when no native asset is configured", async () => {
+            mockConfigService.asset.mockReturnValue({
+                address: TEST_NON_NATIVE_ASSET,
+                ticker: "USDC",
+                quoter: RateProvider.MOCK,
+                decimals: 6,
+            });
+            mockConfigService.allAssets.mockReturnValue([]);
+            const logger = module.get(FATLoggerService) as unknown as ReturnType<typeof createMockLogger>;
+            await expect(
+                service.quote(
+                    { asset: TEST_NON_NATIVE_ASSET, amount: Wei(1_000_000_000n), extraGas: false, commit: false },
+                    false
+                )
+            ).rejects.toThrow(/No native asset configured/);
+            expect(logger.error).toHaveBeenCalledWith(expect.stringContaining("No native asset configured"), {
+                alert: true,
+                dedupKey: expect.stringMatching(/^quote\.nativeAssetMissing\./),
+            });
         });
     });
 
@@ -618,6 +655,51 @@ describe("EvmQuoteService", () => {
             expect(result.txCost).toBe(RELAY_GAS_BUDGET.shieldedTransfer);
             expect(result.processor).toBe(ANVIL_FIRST_ADDRESS);
             expect(mockConfigService.processorAddress).toHaveBeenCalledWith("transfer");
+        });
+
+        it("prices at the chain's gas_budget (scaled / overridden), the same budgets the broadcast cap uses", async () => {
+            mockConfigService.asset.mockReturnValue({
+                ticker: "TEST",
+                address: TEST_ASSET,
+                quoter: RateProvider.CURVE,
+                decimals: 18,
+            });
+            mockConfigService.relayGasBudgets.mockReturnValue(new RelayGasBudgets(11_000n, { relay: 1_500_000n }));
+
+            const transfer = await service.quoteTransfer({ asset: TEST_ASSET, commit: false });
+            const scaledTransfer = (RELAY_GAS_BUDGET.shieldedTransfer * 11n) / 10n;
+            expect(transfer.txCost).toBe(scaledTransfer);
+            expect(transfer.feeAmount).toBe(TEST_GAS_PRICE * scaledTransfer + TEST_FLAT_FEE_AMOUNT);
+
+            const withdrawal = await service.quote({ asset: TEST_ASSET, amount: Wei(100n * 10n ** 18n), extraGas: false, commit: false }, false);
+            expect(withdrawal.txCost).toBe(1_500_000n);
+        });
+
+        it("prices the declared note counts: + extraInput per extra input, + extraOutput per extra output", async () => {
+            mockConfigService.asset.mockReturnValue({
+                ticker: "TEST",
+                address: TEST_ASSET,
+                quoter: RateProvider.CURVE,
+                decimals: 18,
+            });
+            const X = RELAY_GAS_BUDGET.extraInput;
+            const Y = RELAY_GAS_BUDGET.extraOutput;
+
+            const transfer = await service.quoteTransfer({ asset: TEST_ASSET, commit: false, inputs: 2, outputs: 4 });
+            expect(transfer.txCost).toBe(RELAY_GAS_BUDGET.shieldedTransfer + X + 2n * Y);
+            expect(transfer.feeAmount).toBe(TEST_GAS_PRICE * (RELAY_GAS_BUDGET.shieldedTransfer + X + 2n * Y) + TEST_FLAT_FEE_AMOUNT);
+
+            const consolidation = await service.quote(
+                { asset: TEST_ASSET, amount: Wei(100n * 10n ** 18n), extraGas: false, commit: false, inputs: 3, outputs: 1 },
+                false
+            );
+            expect(consolidation.txCost).toBe(RELAY_GAS_BUDGET.relay + 2n * X);
+
+            // Inputs only: one more output per extra input. Neither (older SDKs): base shape.
+            const inputsOnly = await service.quoteTransfer({ asset: TEST_ASSET, commit: false, inputs: 2 } as never);
+            expect(inputsOnly.txCost).toBe(RELAY_GAS_BUDGET.shieldedTransfer + X + Y);
+            const legacy = await service.quoteTransfer({ asset: TEST_ASSET, commit: false } as never);
+            expect(legacy.txCost).toBe(RELAY_GAS_BUDGET.shieldedTransfer);
         });
     });
 
@@ -758,6 +840,16 @@ describe("EvmQuoteService", () => {
             expect(result.feeCommitment).toBeUndefined();
         });
 
+        it("Prices the declared reshield deposit on top of the swap budget.", async () => {
+            const plain = await service.quoteSwap(baseSwapParams);
+            const pool = await service.quoteSwap({ ...baseSwapParams, deposit: "pool" });
+            const yieldShare = await service.quoteSwap({ ...baseSwapParams, deposit: "yield" });
+            expect(pool.txCost).toBe(RELAY_GAS_BUDGET.relaySwap + RELAY_GAS_BUDGET.reshieldDepositSurcharge);
+            expect(yieldShare.txCost).toBe(RELAY_GAS_BUDGET.relaySwap + RELAY_GAS_BUDGET.reshieldYieldDepositSurcharge);
+            expect(BigInt(yieldShare.feeAmount)).toBeGreaterThan(BigInt(pool.feeAmount));
+            expect(BigInt(pool.feeAmount)).toBeGreaterThan(BigInt(plain.feeAmount));
+        });
+
         it("Commits a routing blob with a nonzero recipient.", async () => {
             const result = await service.quoteSwap({
                 ...baseSwapParams,
@@ -853,7 +945,7 @@ describe("EvmQuoteService", () => {
                     recipient: ZERO_ADDRESS,
                     commit: true,
                 });
-                expect(withB2.txCost - withoutB2.txCost).toBe(160_000n);
+                expect(withB2.txCost - withoutB2.txCost).toBe(RELAY_GAS_BUDGET.b2GasSwapSurcharge);
             });
 
             it("does NOT add the LZ fee to feeAmount (borne by the reshielded principal)", async () => {

@@ -140,6 +140,26 @@ export class TransactOrchestrator<
     }
 
     /**
+     * @inheritdoc ITransactOrchestrator.previewOutputCount
+     * @throws {InvalidTransactParams} If the input count is out of range or a commitment repeats.
+     * @throws {TransactNoteNotActive} If an input note is not ACTIVE.
+     */
+    previewOutputCount(inputCommitments: Hash[], amount: Hex, withRecipient: boolean): number {
+        // Mirrors getTransactOutputNotes: change per label; recipient notes while amount remains.
+        const notesByLabel = groupByLabel(this.resolveAndValidateInputNotes(inputCommitments));
+        if (!withRecipient) return notesByLabel.size;
+        let remaining = BigInt(amount);
+        let recipientNotes = 0;
+        for (const notes of notesByLabel.values()) {
+            if (remaining <= 0n) break;
+            const total = this.computeTotalNoteValue(notes);
+            remaining -= total >= remaining ? remaining : total;
+            recipientNotes++;
+        }
+        return notesByLabel.size + recipientNotes;
+    }
+
+    /**
      * Unified transact pipeline used by both transfer and withdraw flows.
      * Resolves inputs, builds output notes, generates the witness + proof, and
      * returns everything the caller needs for submission and deferred persistence.

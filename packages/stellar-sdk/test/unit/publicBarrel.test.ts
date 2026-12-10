@@ -10,6 +10,7 @@ import {
     STELLAR_EMPTY_ADDRESS,
     StellarAddressSchema,
     StellarPoolSessionBuilder,
+    StellarRelayedTxConfirmer,
 } from "../../src/external.js";
 
 /**
@@ -46,5 +47,9 @@ describe("public barrel runtime exports", () => {
         const error = new InvalidBuilderConfig("test");
         expect(error).toBeInstanceOf(InvalidBuilderConfig);
         expect(error).toBeInstanceOf(Error);
+    });
+
+    it("expose the relayed-withdrawal confirmer class", () => {
+        expect(typeof StellarRelayedTxConfirmer).toBe("function");
     });
 });

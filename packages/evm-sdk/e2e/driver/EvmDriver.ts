@@ -172,6 +172,8 @@ export class EvmDriver implements ChainE2EDriver {
                         .withRelayerInteractor(createNoRelayerInteractor())
                         .create(),
                 ),
+            persisted: (actor, dirPath) =>
+                conformance(selfSubmitSession(ctx, actor as Actor, { persistentStorageDir: dirPath })),
         };
     }
 

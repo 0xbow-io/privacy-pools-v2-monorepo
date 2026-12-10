@@ -27,7 +27,7 @@ export function paymentRequestsSuite(chain: ChainE2E): void {
         let aliceSession: ConformanceSession;
         let bobSession: ConformanceSession;
         let noteX: Awaited<ReturnType<ConformanceSession["prepareDeposit"]>>["pendingNote"];
-        let request: PaymentRequest;
+        let request: PaymentRequest<string>;
         let stateBeforePayment: Awaited<ReturnType<ConformanceSession["exportAccount"]>>;
 
         // Alice's note is 30 units; Bob asks for 10.
@@ -120,7 +120,7 @@ export function paymentRequestsSuite(chain: ChainE2E): void {
 
             it("find the payment by its tag from the session that made the request, with no registration and no gas", async () => {
                 expect(await bobSession.isKeystoreRegistered()).toBe(false);
-                expect(await driver.balanceOf(bob.address, driver.assets.native)).toBe(0n);
+                expect(await driver.balanceOf(bob.address, driver.assets.native)).toBe(driver.drainedNativeBalance);
 
                 const discovered = await discoverNotesWithRetry(driver, bobSession, fromBlock);
 

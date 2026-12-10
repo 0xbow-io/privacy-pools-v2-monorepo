@@ -139,6 +139,37 @@ export class YieldTargetNotConfigured extends PoolSessionTransactBaseError {
     }
 }
 
+/**
+ * The fresh exact-input swap quote at `prepareReshieldQuote` no longer fits the deposit the
+ * caller proved from `estimateReshieldAmount`: either its guaranteed output is below what the
+ * deposit consumes (`direction: "short"`, the swap would revert), or its expected output is so far
+ * above it that the surplus swept as dust exceeds the slippage plus the sizing margin
+ * (`direction: "surplus"`, the price improved). Either way the caller re-estimates and re-proves
+ * the deposit; nothing has been committed yet.
+ */
+export class ReshieldQuoteMoved extends PoolSessionTransactBaseError implements WithErrorAmounts {
+    /** Denominated in the token the swap delivers into the deposit. */
+    readonly amounts: ErrorAmounts;
+
+    constructor(
+        readonly direction: "short" | "surplus",
+        depositCost: string,
+        quotedOutput: string,
+    ) {
+        super(
+            direction === "short"
+                ? `The swap now guarantees only ${quotedOutput} of the ${depositCost} the deposit consumes; re-estimate the reshield and re-prove the deposit`
+                : `The swap now delivers ${quotedOutput} against a ${depositCost} deposit, leaving more than the slippage as dust; re-estimate the reshield and re-prove the deposit`,
+        );
+        this.name = "ReshieldQuoteMoved";
+        this.amounts = {
+            code: "reshieldQuoteMoved",
+            side: "received",
+            values: { depositCost: BigInt(depositCost), quotedOutput: BigInt(quotedOutput) },
+        };
+    }
+}
+
 /** Thrown when a reshield note value is below the Entrypoint's minimum deposit amount. */
 export class DepositBelowMinimum extends PoolSessionTransactBaseError implements WithErrorAmounts {
     /**

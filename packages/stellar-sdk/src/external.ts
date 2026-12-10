@@ -38,6 +38,7 @@ export {
     StellarCryptoService,
     StellarProofService,
     StellarRelayerInteractor,
+    StellarRelayedTxConfirmer,
 } from "./internal.js";
 
 // Constants

@@ -282,7 +282,7 @@ export function withdrawSuite(chain: ChainE2E): void {
             it("start unregistered with no gas", async () => {
                 expect(await session.isKeystoreRegistered()).toBe(false);
                 expect(await driver.balanceOf(carol.address, driver.assets.native)).toBe(
-                    need(driver, "registerAndWithdraw").drainedNativeBalance,
+                    driver.drainedNativeBalance,
                 );
             });
 
@@ -318,7 +318,7 @@ export function withdrawSuite(chain: ChainE2E): void {
 
                 expect(receipt.status).toBe(true);
                 expect(await driver.balanceOf(carol.address, driver.assets.native)).toBe(
-                    need(driver, "registerAndWithdraw").drainedNativeBalance + amount(),
+                    driver.drainedNativeBalance + amount(),
                 );
             });
 

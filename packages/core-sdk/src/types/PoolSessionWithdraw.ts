@@ -11,6 +11,7 @@ import type {
     IPreparedTxVerifier,
     IRelayerInteractor,
     ITransactOrchestrator,
+    IRelayedTxConfirmer,
     ITxReceiptWaiter,
     Note,
     PendingNote,
@@ -97,6 +98,12 @@ export interface PoolSessionWithdrawConfig<
      * rejects `EMPTY_ADDRESS`'s literal `0x00...0` outright, before any on-chain call.
      */
     emptyAddress: TAddress;
+    /**
+     * Confirms relayer-submitted withdrawals without naming the tx hash to the RPC (see
+     * {@link IRelayedTxConfirmer}). When omitted, `relayWithdraw` waits via
+     * `rpcInteractor.waitForTransactionReceipt(hash)` (the EVM default, unchanged).
+     */
+    relayedTxConfirmer?: IRelayedTxConfirmer<TLog>;
 }
 
 /** Optional dependencies for PoolSessionWithdraw. */

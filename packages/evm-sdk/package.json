@@ -1,6 +1,6 @@
 {
   "name": "@privacy-pools-v2/evm-sdk",
-  "version": "1.0.2",
+  "version": "1.2.0",
   "private": true,
   "description": "Privacy Pools V2 EVM-specific SDK — viem/LiFi-backed chain adapters, pool sessions, and stealth-address module built on @privacy-pools-v2/core-sdk",
   "license": "MIT",
@@ -40,7 +40,6 @@
     "lint:fix": "eslint --fix -c ./eslint.config.mjs"
   },
   "dependencies": {
-    "@lifi/sdk": "^4.0.0",
     "@lifi/types": "^17.0.0",
     "@noble/ciphers": "2.1.1",
     "@noble/curves": "2.0.1",

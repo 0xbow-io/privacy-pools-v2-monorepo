@@ -33,6 +33,13 @@ export interface E2EContext extends E2EProvided {
  */
 export const E2E_RECEIPT_POLL_INTERVAL_MS = 200;
 
+/**
+ * How long sessions wait for a relayed spend's pool events. The local relayer answers only once its
+ * transaction is confirmed, so a real spend is visible at the first poll; the SDK's 120 s default only
+ * matters for a relayer that never submits (the relayer-fault rung), which would otherwise stall the run.
+ */
+export const E2E_RELAYED_TX_TIMEOUT_MS = 15_000;
+
 /** Infrastructure started once by `globalSetup`; call from `beforeAll`. */
 export function e2eContext(): E2EContext {
     const provided = inject("e2e");

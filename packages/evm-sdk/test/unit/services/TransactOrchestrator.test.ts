@@ -445,6 +445,53 @@ describe("TransactOrchestrator.getTransactOutputNotes", () => {
     });
 });
 
+describe("TransactOrchestrator.previewOutputCount", () => {
+    // Relayers price gas per output note from this count, declared before the quote, so it must
+    // equal what prepareTransact (getTransactOutputNotes) actually builds — for any fee.
+    const commitmentOf = (i: number) => (`0x${(i + 1).toString(16).padStart(64, "0")}`) as Hash;
+    function orchestratorWith(notes: Note[]): { orchestrator: TransactOrchestrator; commitments: Hash[] } {
+        const byCommitment = new Map(notes.map((n, i) => [commitmentOf(i), { ...n, commitment: commitmentOf(i) }]));
+        const noteManager = { getNote: vi.fn((c: Hash) => byCommitment.get(c)) } as unknown as INoteManager;
+        return { orchestrator: createOrchestrator(noteManager), commitments: [...byCommitment.keys()] };
+    }
+
+    const cases: { name: string; notes: Note[]; amount: Hex }[] = [
+        { name: "one input", notes: [buildNote(LABEL_A, TEN)], amount: FIVE },
+        { name: "two inputs, same label (consolidation)", notes: [buildNote(LABEL_A, TEN), buildNote(LABEL_A, FIVE)], amount: FIVE },
+        { name: "two labels, amount within the first", notes: [buildNote(LABEL_A, TEN), buildNote(LABEL_B, TEN)], amount: FIVE },
+        { name: "two labels, amount spanning both", notes: [buildNote(LABEL_A, TEN), buildNote(LABEL_B, TEN)], amount: FIFTEEN },
+        { name: "exact fit", notes: [buildNote(LABEL_A, TEN)], amount: TEN },
+    ];
+
+    for (const { name, notes, amount } of cases) {
+        it(`match getTransactOutputNotes for a withdrawal and a transfer (${name})`, () => {
+            const { orchestrator, commitments } = orchestratorWith(notes);
+            const recipient: ResolvedTransferRecipient = { noteAddressHash: [HASH_FOR_A, HASH_FOR_B] };
+            const labels = new Set(notes.map((n) => n.label)).size;
+            const transferRecipient: ResolvedTransferRecipient =
+                labels === 1 ? { noteAddressHash: [HASH_FOR_A] } : recipient;
+            for (const fee of [ZERO, "0x1" as Hex]) {
+                if (BigInt(amount) + BigInt(fee) > notes.reduce((t, n) => t + BigInt(n.value), 0n)) continue;
+                const withdraw = getOutputNotes(orchestrator)(notes, amount, fee, VALID_TOKEN, undefined);
+                expect(orchestrator.previewOutputCount(commitments, amount, false)).toBe(
+                    withdraw.changeNotes.length + withdraw.recipientNotes.length,
+                );
+                const transfer = getOutputNotes(orchestrator)(notes, amount, fee, VALID_TOKEN, transferRecipient);
+                expect(orchestrator.previewOutputCount(commitments, amount, true)).toBe(
+                    transfer.changeNotes.length + transfer.recipientNotes.length,
+                );
+            }
+        });
+    }
+
+    it("reject an inactive or duplicated input like prepareTransact does", () => {
+        const { orchestrator, commitments } = orchestratorWith([buildNote(LABEL_A, TEN)]);
+        expect(() => orchestrator.previewOutputCount([commitments[0]!, commitments[0]!], FIVE, false)).toThrow(
+            InvalidTransactParams,
+        );
+    });
+});
+
 describe("TransactOrchestrator.buildNotesData", () => {
     const PR_PUB_KEY = ("0x" + "ab".repeat(32)) as Hex;
     const PR_TAG = ("0x" + "cd".repeat(32)) as Hash;

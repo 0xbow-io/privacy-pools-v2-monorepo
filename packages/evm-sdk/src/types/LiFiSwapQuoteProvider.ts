@@ -30,4 +30,10 @@ export interface LiFiSwapQuoteProviderConfig {
  */
 export interface LiFiSwapQuoteProviderDependencies {
     logger?: ILogger;
+    /**
+     * The fetch every LiFi request goes through: quotes, contract-call quotes
+     * and status. Defaults to the global `fetch`. A host passes its own to send
+     * LiFi traffic over a proxy or an anonymizing network.
+     */
+    fetch?: typeof fetch;
 }

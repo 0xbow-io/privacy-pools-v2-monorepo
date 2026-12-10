@@ -2,6 +2,13 @@
 
 All notable changes to the `privacy-pools-v2` monorepo are documented in this file.
 
+## SDK 1.2.0 — 2026-11-23
+
+Source sync with the private monorepo at `fc2825ecc6b82575f0f1cfa0c8ac53651b4a914d`, the commit `@0xbow/privacy-pools-v2-sdk@1.2.0` was built from (its `gitHead`). Includes SDK 1.1.0.
+
+- `core-sdk` / `evm-sdk`: swap quotes and reshield estimates take `inputCommitments` and send only their count to the relayer; same-chain reshield quotes carry `deposit` ("pool" | "yield"); new `ReshieldQuoteMoved` error.
+- Relayer, docs and tests as of that commit.
+
 ## 1.0.2 — 2026-10-20
 
 SDK fix.

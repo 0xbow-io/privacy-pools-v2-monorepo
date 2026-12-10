@@ -146,6 +146,10 @@ function createMockCore(
         ownerAddress: VALID_OWNER,
         poolAddress: VALID_POOL,
         warmMerkleCaches: vi.fn(async () => undefined),
+        // Stand-in: one change note per input, plus a recipient note each for transfers.
+        previewOutputCount: vi.fn((inputs: unknown[], _amount: unknown, withRecipient: boolean) =>
+            withRecipient ? 2 * inputs.length : inputs.length,
+        ),
         prepareTransact,
         submit: vi.fn(async () => "0x1" as Hash),
         persistNoteUpdates: vi.fn(
@@ -354,6 +358,22 @@ describe("PoolSessionTransfer", () => {
 
             expect(result.executeOptions.recipientPendingNotes[0]!.isOwned).toBe(false);
             expect(result.executeOptions.recipientPendingNotes[0]!.noteSecret).toBe("0x0");
+        });
+
+        // The relayer prices gas per input note; under-declaring gets the relay refused.
+        it("declare the input and previewed output note counts on the relayer quote request", async () => {
+            const { service, relayerInteractor } = buildService();
+            const relayer = { url: "https://relay.test", name: "r", chainId: 1, chainType: "evm" };
+            vi.mocked(relayerInteractor.getRelayers).mockResolvedValue([relayer] as never);
+            vi.mocked(relayerInteractor.getTransferQuote).mockResolvedValue({} as never);
+
+            await service
+                .prepareTransfer({ ...validParams, inputCommitments: [MOCK_COMMITMENT_1, MOCK_COMMITMENT_2] })
+                .catch(() => undefined); // only the quote request matters here
+            expect(relayerInteractor.getTransferQuote).toHaveBeenCalledWith(
+                relayer,
+                expect.objectContaining({ asset: VALID_TOKEN, commit: true, inputs: 2, outputs: 4 }),
+            );
         });
 
         it("emit empty relayOptions when no relayers are available", async () => {

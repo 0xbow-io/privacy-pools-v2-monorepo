@@ -18,9 +18,16 @@
  * Gas is EXECUTION gas: on Arbitrum the receipt's `gasUsedForL1` is subtracted; OP-stack L1 data
  * fees are not in gasUsed to begin with.
  *
+ * Budgets are in eth_estimateGas units (the broadcast cap and the fee check compare against the
+ * estimate, which runs ~2-25% above gasUsed: refunds + the 63/64 reserve). Calibrate with
+ * `--estimate`: every successful tx is re-estimated at its parent block (`estGas`) and the summary
+ * table reports that instead of gasUsed. A tx whose re-estimate fails is excluded and counted per
+ * row (never mixed in as gasUsed, which would read 7-11% low). One extra RPC call per tx; needs an
+ * archive-capable RPC.
+ *
  * Usage (from packages/relayer/relayer):
  *   RPC_URL_EVM_1=… RPC_URL_EVM_56=… RPC_URL_EVM_10=… RPC_URL_EVM_8453=… RPC_URL_EVM_42161=… \
- *     npx tsx scripts/relay-gas-samples.ts [--json samples.json] [--stacks prod,test]
+ *     npx tsx scripts/relay-gas-samples.ts [--json samples.json] [--stacks prod,test] [--estimate]
  */
 import { writeFileSync } from "fs";
 import { createPublicClient, http, keccak256, parseAbi, toHex, type Address, type Hex, type PublicClient } from "viem";
@@ -42,6 +49,12 @@ const STACKS: Stack[] = [
     { name: "prod mainnet", group: "prod", chainId: 1, pool: "0x0Eb42804BF897662aF851370eaeAdcDBEC1b97ed", ppRouters: ["0xe76E793d776c1e207aD7a7fa7C57d27420d85110", "0x13a0B86BAc3e0c29bD64FEd7bCd2Ee84f371f41c", "0x77613D670BB9fD48A9898D0eac8ebf21B566F960"], fromBlock: 25_884_330n, chunk: 50_000n },
     { name: "prod bsc", group: "prod", chainId: 56, pool: "0x0Eb42804BF897662aF851370eaeAdcDBEC1b97ed", ppRouters: ["0x9929Ad2Edc2E0B5D59C3f5b2910812D0c8b84E16"], fromBlock: 119_614_738n, chunk: 500_000n },
     { name: "prod citrea", group: "prod", chainId: 4114, pool: "0x0Eb42804BF897662aF851370eaeAdcDBEC1b97ed", ppRouters: [], fromBlock: 12_987_015n, chunk: 50_000n, rpcFallback: "https://rpc.mainnet.citrea.xyz" },
+    // New prod chains (2026-10-14 rollout; same CREATE2 pool). fromBlock = pool deploy block,
+    // ppRouters = allowed_processors from the prod config (2026-11-19).
+    { name: "prod optimism", group: "prod", chainId: 10, pool: "0x0Eb42804BF897662aF851370eaeAdcDBEC1b97ed", ppRouters: ["0xc0FBB5D5936a6f089C1B30Ff0Fd0BEAd27b9F766", "0xaaE55aFcF94c1604C5713CD19510c5140e8Afa0e", "0x19918499f1d06162A18B208cA4c97032A828dF0a"], fromBlock: 158_189_839n, chunk: 2_000_000n },
+    { name: "prod base", group: "prod", chainId: 8453, pool: "0x0Eb42804BF897662aF851370eaeAdcDBEC1b97ed", ppRouters: ["0xc0FBB5D5936a6f089C1B30Ff0Fd0BEAd27b9F766", "0xaaE55aFcF94c1604C5713CD19510c5140e8Afa0e"], fromBlock: 52_595_864n, chunk: 2_000_000n },
+    { name: "prod arbitrum", group: "prod", chainId: 42161, pool: "0x0Eb42804BF897662aF851370eaeAdcDBEC1b97ed", ppRouters: ["0xc0FBB5D5936a6f089C1B30Ff0Fd0BEAd27b9F766", "0xaaE55aFcF94c1604C5713CD19510c5140e8Afa0e", "0x19918499f1d06162A18B208cA4c97032A828dF0a"], fromBlock: 514_746_502n, chunk: 10_000_000n },
+    { name: "prod robinhood", group: "prod", chainId: 4663, pool: "0x0Eb42804BF897662aF851370eaeAdcDBEC1b97ed", ppRouters: [], fromBlock: 88_433_848n, chunk: 2_000_000n },
     { name: "test mainnet", group: "test", chainId: 1, pool: "0x8884DC0c0DEcd2558F128ee00dD522ABfa21Dd52", ppRouters: [], fromBlock: 25_639_398n, chunk: 50_000n },
     { name: "test optimism", group: "test", chainId: 10, pool: "0x02a1E00294291d0E938eC92A8c2883044524ec4B", ppRouters: [], fromBlock: 155_397_571n, chunk: 2_000_000n },
     { name: "test bsc", group: "test", chainId: 56, pool: "0x968950B99a92d6b96914474a318ac83ed37B3bE6", ppRouters: [], fromBlock: 119_190_727n, chunk: 500_000n },
@@ -66,6 +79,7 @@ function arg(name: string): string | undefined {
 }
 const JSON_OUT = arg("json");
 const GROUPS = (arg("stacks") ?? "prod,test").split(",");
+const ESTIMATE = process.argv.includes("--estimate");
 
 interface Sample {
     stack: string;
@@ -81,6 +95,9 @@ interface Sample {
     outputs: number;
     transacts: number;
     execGas: number;
+    /// eth_estimateGas of the same call at the parent block (`--estimate` only): the unit the
+    /// relayer's budgets, broadcast cap and fee check use.
+    estGas?: number;
     status: string;
 }
 
@@ -144,10 +161,25 @@ async function collect(s: Stack): Promise<Sample[]> {
             outputs: p.meta.outputs,
             transacts: p.meta.transacts,
             execGas: Number(gasUsed - l1),
+            estGas: ESTIMATE && p.raw.status === "0x1" ? await estimateAtParent(c, p.tx, BigInt(p.raw.blockNumber)) : undefined,
             status: p.raw.status === "0x1" ? "success" : "reverted",
         });
     }
     return out;
+}
+
+/// Re-runs the call at the state it saw (parent block), as the relayer's estimateContractGas did.
+async function estimateAtParent(
+    c: PublicClient,
+    tx: Awaited<ReturnType<PublicClient["getTransaction"]>>,
+    block: bigint
+): Promise<number | undefined> {
+    try {
+        const est = await c.estimateGas({ account: tx.from, to: tx.to ?? undefined, data: tx.input, value: tx.value, blockNumber: block - 1n });
+        return Number(est);
+    } catch {
+        return undefined;
+    }
 }
 
 function pct(xs: number[], p: number): number {
@@ -169,15 +201,29 @@ const k = (n: number) => `${Math.round(n / 1000)}k`;
     }
     const ok = all.filter((r) => r.status === "success");
     const groups = new Map<string, Sample[]>();
+    // --estimate: a tx whose re-estimate failed has no figure in budget units. Its gasUsed runs
+    // ~7-11% under the estimate, so mixing it in would pull the table low: count it, never use it.
+    const unestimated = new Map<string, number>();
     for (const r of ok) {
         const key = `${r.op} | in=${r.inputs} out=${r.outputs}${r.transacts > 1 ? ` x${r.transacts}` : ""} | ${r.selector}`;
+        if (ESTIMATE && r.estGas === undefined) {
+            unestimated.set(key, (unestimated.get(key) ?? 0) + 1);
+            continue;
+        }
         groups.set(key, [...(groups.get(key) ?? []), r]);
     }
+    console.log(`\nGas unit: ${ESTIMATE ? "eth_estimateGas at the parent block" : "receipt gasUsed (pass --estimate for budget units)"}`);
     console.log(`\n${"operation | notes | selector".padEnd(58)} ${"n".padStart(4)} ${"min".padStart(6)} ${"p50".padStart(6)} ${"p90".padStart(6)} ${"max".padStart(6)}  chains`);
     for (const [key, rs] of [...groups].sort()) {
-        const g = rs.map((r) => r.execGas);
-        console.log(`${key.padEnd(58)} ${String(rs.length).padStart(4)} ${k(Math.min(...g)).padStart(6)} ${k(pct(g, 50)).padStart(6)} ${k(pct(g, 90)).padStart(6)} ${k(Math.max(...g)).padStart(6)}  ${[...new Set(rs.map((r) => r.chainId))].join(",")}`);
+        const g = rs.map((r) => (ESTIMATE ? (r.estGas as number) : r.execGas)); // estGas set: unestimated rows are excluded above
+        const dropped = unestimated.get(key);
+        console.log(`${key.padEnd(58)} ${String(rs.length).padStart(4)} ${k(Math.min(...g)).padStart(6)} ${k(pct(g, 50)).padStart(6)} ${k(pct(g, 90)).padStart(6)} ${k(Math.max(...g)).padStart(6)}  ${[...new Set(rs.map((r) => r.chainId))].join(",")}${dropped ? `  (+${dropped} not re-estimated, excluded)` : ""}`);
     }
+    for (const [key, n] of [...unestimated].filter(([key]) => !groups.has(key)).sort()) {
+        console.log(`${key.padEnd(58)}    0  (all ${n} not re-estimated, excluded)`);
+    }
+    const totalUnestimated = [...unestimated.values()].reduce((a, b) => a + b, 0);
+    if (totalUnestimated) console.log(`\n(${totalUnestimated} successful txs could not be re-estimated at their parent block and are excluded)`);
     const rev = all.filter((r) => r.status !== "success");
     if (rev.length) console.log(`\n(${rev.length} reverted txs excluded)`);
     if (JSON_OUT) {
