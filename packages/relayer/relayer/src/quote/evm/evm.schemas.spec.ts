@@ -1,4 +1,4 @@
-import { zEvmSwapQuoteRequest } from "./evm.schemas";
+import { zEvmBatchQuoteRequest, zEvmQuoteRequest, zEvmShieldedQuoteRequest, zEvmSwapQuoteRequest } from "./evm.schemas";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 const RECIPIENT = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
@@ -20,6 +20,13 @@ const baseRequest = {
 
 describe("zEvmSwapQuoteRequest", () => {
     // -========- Committed-quote requirements (swapCalldata / swapTarget) -========-
+
+    it("accepts an optional reshield `deposit` of pool or yield, nothing else", () => {
+        expect(zEvmSwapQuoteRequest.parse({ ...baseRequest, commit: false }).deposit).toBeUndefined();
+        expect(zEvmSwapQuoteRequest.parse({ ...baseRequest, commit: false, deposit: "pool" }).deposit).toBe("pool");
+        expect(zEvmSwapQuoteRequest.parse({ ...baseRequest, commit: false, deposit: "yield" }).deposit).toBe("yield");
+        expect(zEvmSwapQuoteRequest.safeParse({ ...baseRequest, commit: false, deposit: "bridge" }).success).toBe(false);
+    });
 
     it("accepts a non-committed quote without swapCalldata/swapTarget", () => {
         const result = zEvmSwapQuoteRequest.safeParse({ ...baseRequest, commit: false });
@@ -152,6 +159,46 @@ describe("zEvmSwapQuoteRequest", () => {
         expect(result.success).toBe(false);
         if (!result.success) {
             expect(result.error.issues[0].path).toEqual(["minOutputAmount"]);
+        }
+    });
+});
+
+describe("quote request `inputs` (input-count pricing)", () => {
+    const base = { asset: "0x0000000000000000000000000000000000000000", commit: false };
+
+    it("defaults to 1 for older clients and accepts 1..5", () => {
+        expect(zEvmShieldedQuoteRequest.parse(base).inputs).toBe(1);
+        expect(zEvmQuoteRequest.parse({ ...base, amount: "1", inputs: 5 }).inputs).toBe(5);
+    });
+
+    it("rejects 0, more than the circuit spends, and non-integers", () => {
+        for (const inputs of [0, 6, 1.5, "2"]) {
+            expect(() => zEvmShieldedQuoteRequest.parse({ ...base, inputs })).toThrow();
+        }
+    });
+
+    it("is not part of the batch request (items price one input each)", () => {
+        const parsed = zEvmBatchQuoteRequest.parse({
+            ...base,
+            recipient: "0x0000000000000000000000000000000000000001",
+            amounts: ["1"],
+            inputs: 3,
+        });
+        expect("inputs" in parsed).toBe(false);
+    });
+});
+
+describe("quote request `outputs` (output-count pricing)", () => {
+    const base = { asset: "0x0000000000000000000000000000000000000000", commit: false };
+
+    it("is optional and accepts 1..5", () => {
+        expect(zEvmShieldedQuoteRequest.parse(base).outputs).toBeUndefined();
+        expect(zEvmQuoteRequest.parse({ ...base, amount: "1", outputs: 5 }).outputs).toBe(5);
+    });
+
+    it("rejects 0, more than the circuit creates, and non-integers", () => {
+        for (const outputs of [0, 6, 2.5]) {
+            expect(() => zEvmShieldedQuoteRequest.parse({ ...base, outputs })).toThrow();
         }
     });
 });

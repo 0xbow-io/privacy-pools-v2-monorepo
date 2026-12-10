@@ -1,9 +1,16 @@
-import type { IHTTPClient, RelayerInfo, StellarAddress, StellarYieldDeployment } from "../../src/internal.js";
+import type {
+    IHTTPClient,
+    IStellarRPCInteractor,
+    RelayerInfo,
+    StellarAddress,
+    StellarYieldDeployment,
+} from "../../src/internal.js";
 import {
     Groth16Prover,
     HTTPClient,
     HttpASPDataProvider,
     LocalCircuitArtifacts,
+    SorobanRPCInteractor,
     StellarAddressSchema,
     StellarPoolSessionBuilder,
     StellarProofService,
@@ -11,9 +18,8 @@ import {
 } from "../../src/internal.js";
 import type { Actor } from "./actors.js";
 import type { E2EContext } from "./context.js";
-import { E2E_RECEIPT_POLL_INTERVAL_MS } from "./context.js";
+import { E2E_RECEIPT_POLL_INTERVAL_MS, E2E_RELAYED_TX_TIMEOUT_MS } from "./context.js";
 import { CIRCUIT_ARTIFACTS_DIR } from "./chain.js";
-import { createNoRelayerInteractor } from "../noRelayerInteractor.js";
 
 export type Session = Awaited<ReturnType<typeof StellarPoolSessionBuilder.create>>;
 
@@ -33,6 +39,7 @@ export function sessionConfig(ctx: E2EContext, actor: Actor, options: { withYiel
         ownerAddress: actor.address,
         rpcUrl: network.rpcUrl,
         receiptPollIntervalMs: E2E_RECEIPT_POLL_INTERVAL_MS,
+        relayedTxTimeoutMs: E2E_RELAYED_TX_TIMEOUT_MS,
         networkPassphrase: network.networkPassphrase,
         poolContractId: network.poolId,
         keystoreContractId: network.keystoreId,
@@ -68,15 +75,21 @@ export function yieldDeploymentOf(y: E2EContext["network"]["yields"][number]): S
     };
 }
 
-/** A session that submits its own transactions (no relayer). */
+/**
+ * A session that submits its own transactions (no relayer). Built with no `relayers` and no
+ * `relayerInteractor`, so self-submitted spends run on the builder's own unconfigured-relayer
+ * default — the configuration an integrator without a relayer actually ships.
+ */
 export function selfSubmitSession(
     ctx: E2EContext,
     actor: Actor,
-    options: { withYield?: boolean } = {},
+    options: { withYield?: boolean; persistentStorageDir?: string } = {},
 ): Promise<Session> {
     return StellarPoolSessionBuilder.create({
         ...sessionConfig(ctx, actor, options),
-        relayerInteractor: createNoRelayerInteractor(),
+        ...(options.persistentStorageDir
+            ? { persistentStorage: { type: "file" as const, dirPath: options.persistentStorageDir } }
+            : {}),
     });
 }
 
@@ -96,6 +109,42 @@ export function relayedSession(
             ? { relayerInteractor: relayerClient(ctx, { url: relayer.url, httpClient: options.httpClient }).interactor }
             : {}),
     });
+}
+
+/** A 32-byte hash as hex (a transaction hash), with or without the `0x` prefix. */
+const TX_HASH = /^(0x)?[0-9a-f]{64}$/i;
+
+/**
+ * A relayed session whose RPC records every transaction hash it is asked about: any argument of any
+ * `IStellarRPCInteractor` call that is a 32-byte hex string (today only `waitForTransactionReceipt`
+ * takes one), so a new lookup-by-hash path is caught too.
+ */
+export async function observedRelayedSession(
+    ctx: E2EContext,
+    actor: Actor,
+): Promise<{ session: Session; lookedUpHashes(): readonly string[] }> {
+    const hashes: string[] = [];
+    const inner = new SorobanRPCInteractor({
+        rpcUrl: ctx.network.rpcUrl,
+        networkPassphrase: ctx.network.networkPassphrase,
+        receiptPollIntervalMs: E2E_RECEIPT_POLL_INTERVAL_MS,
+    });
+    const rpcInteractor = new Proxy(inner, {
+        get(target, prop, receiver) {
+            const value: unknown = Reflect.get(target, prop, receiver);
+            if (typeof value !== "function") return value;
+            return (...args: unknown[]) => {
+                for (const arg of args) if (typeof arg === "string" && TX_HASH.test(arg)) hashes.push(arg);
+                return (value as (...a: unknown[]) => unknown).apply(target, args);
+            };
+        },
+    }) as IStellarRPCInteractor;
+    const session = await StellarPoolSessionBuilder.create({
+        ...sessionConfig(ctx, actor),
+        relayers: [localRelayerInfo(ctx)],
+        rpcInteractor,
+    });
+    return { session, lookedUpHashes: () => [...hashes] };
 }
 
 /** The locally running relayer, described the way sessions and quote requests take it. */

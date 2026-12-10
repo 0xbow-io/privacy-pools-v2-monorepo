@@ -1,4 +1,5 @@
 import { Test, TestingModule } from "@nestjs/testing";
+import { DEFAULT_RELAY_GAS_BUDGETS } from "../quote/evm/relay_gas_budget";
 import { BadRequestException, ServiceUnavailableException } from "@nestjs/common";
 import { InsufficientFundsError } from "viem";
 import { EVMChainService } from "./evm.chain.service";
@@ -29,7 +30,7 @@ const minimalProof = {
     ],
     pC: [0n, 0n],
     pubSignals: [[], [], [0n], [0n], [0n], [1n], [0n], [0n]],
-    parsedPubSignals: { nullifierHashes: ["0xfeedf00d"] },
+    parsedPubSignals: { nullifierHashes: ["0xfeedf00d"], outputCommitments: ["0xout01"] },
 } as unknown as ReshapedProof;
 
 function makePayload(): EvmRelaySDKPayload {
@@ -37,6 +38,7 @@ function makePayload(): EvmRelaySDKPayload {
         proof: minimalProof,
         noteData: [],
         data: "0x00",
+        committedFeeWei: 10n ** 30n, // covers any cost: the fee check is not under test here
     } as unknown as EvmRelaySDKPayload;
 }
 
@@ -51,6 +53,7 @@ describe("EVM chain service — relayer wallet out of funds", () => {
     const mockConfigService = {
         signerPrivateKey: jest.fn().mockReturnValue(FIRST_ANVIL_PKEY),
         relayGasCapMultiplier: jest.fn().mockReturnValue(3n),
+        relayGasBudgets: jest.fn().mockReturnValue(DEFAULT_RELAY_GAS_BUDGETS),
         chainConfig: jest.fn().mockReturnValue({ name: "anvil-oof" }),
         nativeCurrency: jest.fn().mockReturnValue({ name: "Ether", symbol: "ETH", decimals: 18 }),
         rpcUrl: jest.fn().mockReturnValue("http://localhost:8549"),
@@ -84,6 +87,7 @@ describe("EVM chain service — relayer wallet out of funds", () => {
         jest.spyOn(service as unknown as { client: () => Promise<unknown> }, "client").mockResolvedValue(
             mockPublicClient
         );
+        jest.spyOn(service as unknown as { relayGasPrice: () => Promise<bigint> }, "relayGasPrice").mockResolvedValue(1n);
         jest.spyOn(service as unknown as { signer: () => Promise<unknown> }, "signer").mockResolvedValue(
             mockWalletClient
         );

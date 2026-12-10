@@ -405,7 +405,9 @@ export class PoolSession<
      * @inheritdoc IPoolSessionTransfer.generatePaymentRequest
      * @throws {PoolSessionTransactBaseError} When transfer delegate is not configured.
      */
-    generatePaymentRequest(params: GeneratePaymentRequestParams): Promise<PaymentRequest> {
+    generatePaymentRequest(
+        params: GeneratePaymentRequestParams<TAddress>,
+    ): Promise<PaymentRequest<TAddress>> {
         if (!this.delegates.transfer) {
             throw new PoolSessionTransactBaseError(
                 "Transfer is not available. Provide poolVaultInteractor and aspClient in PoolSessionConfig.",
@@ -419,7 +421,7 @@ export class PoolSession<
      * @throws {PoolSessionTransactBaseError} When transfer delegate is not configured.
      */
     prepareFulfillPaymentRequest(
-        params: FulfillPaymentRequestParams,
+        params: FulfillPaymentRequestParams<TAddress>,
     ): Promise<PrepareTransferResult<TTx, TAddress>> {
         if (!this.delegates.transfer) {
             throw new PoolSessionTransactBaseError(

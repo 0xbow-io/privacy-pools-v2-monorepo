@@ -17,6 +17,7 @@ import type {
     IPaymentRequestService,
     IPoolSessionTransfer,
     IPreparedTxVerifier,
+    IRelayedTxConfirmer,
     IRelayerInteractor,
     ITxReceiptWaiter,
     ITransactOrchestrator,
@@ -44,11 +45,12 @@ import {
     bigintToHex,
     EMPTY_ADDRESS,
     EMPTY_BYTES32,
-    FulfillPaymentRequestParamsSchema,
     InvalidTransactParams,
+    makePaymentRequestSchemas,
     makePoolSessionTransferSchemas,
     PaymentRequestExpired,
     RecipientViewingKeyUnregistered,
+    relayAndAwaitReceipt,
     resolveRecipientViewingKey,
     settleTransferRelayerQuotes,
 } from "../../internal.js";
@@ -65,11 +67,9 @@ import {
  * ({@link IPreparedTxVerifier}) rather than an EVM-only guard called directly. Note-hash
  * computation over the recipient's address routes through the injected `addressFieldConverter`
  * ({@link IAddressFieldConverter}) rather than a raw cast, matching PoolSessionDeposit/Ragequit.
- * `generatePaymentRequest`/
- * `prepareFulfillPaymentRequest` still take/return the concrete `PaymentRequest`/
- * `GeneratePaymentRequestParams`/`FulfillPaymentRequestParams` types — the payment-request
- * subsystem (`IPaymentRequestService`) stays EVM-only by the same "stays concretely typed by
- * design" boundary as `INoteComputationService`, not yet genericized.
+ * `generatePaymentRequest`/`prepareFulfillPaymentRequest` are generic over `TAddress` too: the
+ * request's `tokenId` and the payer's relay/processor overrides are validated with the session's
+ * own `addressSchema`, and the request never carries the recipient's address.
  */
 export class PoolSessionTransfer<
     TTx = PreparedTransaction,
@@ -82,13 +82,17 @@ export class PoolSessionTransfer<
     private readonly core: ITransactOrchestrator<TTx, TAddress, TProof, TLog>;
     private readonly relayerInteractor: IRelayerInteractor<TAddress>;
     private readonly rpcInteractor: ITxReceiptWaiter<TLog>;
+    private readonly relayedTxConfirmer?: IRelayedTxConfirmer<TLog>;
     private readonly cryptoService: ICryptoService;
     private readonly noteComputationService: INoteComputationService;
     private readonly keystoreInteractor: IKeystoreInteractor<TTx, TAddress>;
-    private readonly paymentRequestService: IPaymentRequestService;
+    private readonly paymentRequestService: IPaymentRequestService<TAddress>;
     private readonly preparedTxVerifier: IPreparedTxVerifier<TTx, TAddress>;
     private readonly addressFieldConverter: IAddressFieldConverter<TAddress>;
     private readonly schemas: ReturnType<typeof makePoolSessionTransferSchemas<TAddress & string>>;
+    private readonly fulfillPaymentRequestParamsSchema: ReturnType<
+        typeof makePaymentRequestSchemas<TAddress>
+    >["fulfillPaymentRequestParamsSchema"];
     private readonly logger?: ILogger;
     private hasWarnedDeprecatedNoteAddressHash = false;
 
@@ -99,6 +103,7 @@ export class PoolSessionTransfer<
         this.core = config.core;
         this.relayerInteractor = config.relayerInteractor;
         this.rpcInteractor = config.rpcInteractor;
+        this.relayedTxConfirmer = config.relayedTxConfirmer;
         this.cryptoService = config.cryptoService;
         this.noteComputationService = config.noteComputationService;
         this.keystoreInteractor = config.keystoreInteractor;
@@ -110,6 +115,9 @@ export class PoolSessionTransfer<
             config.addressSchema as ZodType<TAddress & string>,
             EMPTY_ADDRESS as TAddress & string,
         );
+        this.fulfillPaymentRequestParamsSchema = makePaymentRequestSchemas(
+            config.addressSchema,
+        ).fulfillPaymentRequestParamsSchema;
         this.logger = deps?.logger;
     }
 
@@ -212,19 +220,19 @@ export class PoolSessionTransfer<
             params.selectedQuote.relayerInfo.address,
         );
 
-        const relayerResult = await this.relayerInteractor.relayTransfer(
-            params.selectedQuote.relayerInfo,
-            {
-                signedFeeCommitment: params.selectedQuote.quote.feeCommitment,
-                proof: transact.proof,
-                noteData: transact.notesData,
-                inputNullifierNumber: transact.spentNotes.length,
-                outputCommitmentNumber:
-                    transact.changePendingNotes.length + transact.recipientPendingNotes.length,
-            },
+        const txReceipt = await relayAndAwaitReceipt(
+            { rpcInteractor: this.rpcInteractor, relayedTxConfirmer: this.relayedTxConfirmer },
+            transact.spentNullifiers,
+            () =>
+                this.relayerInteractor.relayTransfer(params.selectedQuote.relayerInfo, {
+                    signedFeeCommitment: params.selectedQuote.quote.feeCommitment,
+                    proof: transact.proof,
+                    noteData: transact.notesData,
+                    inputNullifierNumber: transact.spentNotes.length,
+                    outputCommitmentNumber:
+                        transact.changePendingNotes.length + transact.recipientPendingNotes.length,
+                }),
         );
-
-        const txReceipt = await this.rpcInteractor.waitForTransactionReceipt(relayerResult);
         return this.finalizeTransfer(
             transact.spentNotes,
             transact.spentNullifiers,
@@ -272,7 +280,9 @@ export class PoolSessionTransfer<
      * @inheritdoc IPoolSessionTransfer.generatePaymentRequest
      * @throws {InvalidPaymentRequestParams} When parameters fail validation.
      */
-    async generatePaymentRequest(params: GeneratePaymentRequestParams): Promise<PaymentRequest> {
+    async generatePaymentRequest(
+        params: GeneratePaymentRequestParams<TAddress>,
+    ): Promise<PaymentRequest<TAddress>> {
         const record = await this.paymentRequestService.generate(params);
         return {
             paymentId: record.paymentId,
@@ -298,9 +308,9 @@ export class PoolSessionTransfer<
      * @throws {PaymentRequestExpired} When the request's `expiresAt` has passed.
      */
     async prepareFulfillPaymentRequest(
-        params: FulfillPaymentRequestParams,
+        params: FulfillPaymentRequestParams<TAddress>,
     ): Promise<PrepareTransferResult<TTx, TAddress>> {
-        const validated = FulfillPaymentRequestParamsSchema.safeParse(params);
+        const validated = this.fulfillPaymentRequestParamsSchema.safeParse(params);
         if (!validated.success) {
             throw new InvalidTransactParams(validated.error.issues[0].message);
         }
@@ -454,7 +464,11 @@ export class PoolSessionTransfer<
         // still genuinely in flight (same fix as PoolSessionReshieldCrosschain).
         await this.core.warmMerkleCaches();
 
-        const quotes = await this.getTransferRelayerQuotes(base.tokenId);
+        const quotes = await this.getTransferRelayerQuotes(
+            base.tokenId,
+            base.inputCommitments.length,
+            this.core.previewOutputCount(base.inputCommitments, base.amount, true),
+        );
         const transact = await this.runPrepareTransact(base, recipient);
 
         return {
@@ -580,12 +594,15 @@ export class PoolSessionTransfer<
         }));
     }
 
+    // The relayer prices gas per input and output note; under-quoting gets the relay refused.
     private getTransferRelayerQuotes = (
         tokenId: TAddress,
+        inputs: number,
+        outputs: number,
     ): Promise<PrepareTransferRelayerQuotes<TAddress>[]> =>
         settleTransferRelayerQuotes(
             this.relayerInteractor,
-            { asset: tokenId, commit: true },
+            { asset: tokenId, commit: true, inputs, outputs },
             this.logger,
         );
 

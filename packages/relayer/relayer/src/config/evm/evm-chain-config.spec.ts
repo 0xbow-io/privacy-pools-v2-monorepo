@@ -1,5 +1,6 @@
 import { EvmChainConfigWrapper } from "./evm-chain-config";
 import { zEvmSafeChainConfig } from "./evm.config.schemas";
+import { RELAY_GAS_BUDGET } from "../../quote/evm/relay_gas_budget";
 
 // evm-chain-config.spec.ts tests EvmChainConfigWrapper without a full RelayerConfig.
 // Real (non-mocked) coverage for the processor allowlist matching logic. Previously only the
@@ -152,5 +153,57 @@ describe("EvmChainConfigWrapper env override namespacing", () => {
         // EVM chain that happens to share id 1 — this is the bug the namespacing fixes.
         process.env.FEE_RECEIVER_ADDRESS_1 = "GCPHLYQQAORO7PUAG2RMPPI466WFH3PDOYS5QWTOUBPX6OPJRKKOZFET";
         expect(chain1().feeReceiverAddress()).toBe(CONFIG_RECEIVER);
+    });
+});
+
+describe("EvmChainConfigWrapper.relayGasBudgets (gas_budget + env overrides)", () => {
+    afterEach(() => {
+        delete process.env.GAS_BUDGET_SCALE_BPS_EVM_8453;
+        delete process.env.GAS_BUDGET_OVERRIDES_EVM_8453;
+    });
+
+    function base(gasBudget = { scale_bps: 10_000, overrides: {} as Record<string, bigint> }): EvmChainConfigWrapper {
+        return new EvmChainConfigWrapper({ id: 8453, gas_budget: gasBudget } as never);
+    }
+
+    it("builds the chain's budgets from config", () => {
+        const budgets = base({ scale_bps: 11_000, overrides: { yieldRelay: 1_650_000n } }).relayGasBudgets();
+        expect(budgets.get("yieldRelay")).toBe(1_650_000n);
+        expect(budgets.get("shieldedTransfer")).toBe((RELAY_GAS_BUDGET.shieldedTransfer * 11n) / 10n);
+    });
+
+    it("env overrides replace the config values", () => {
+        process.env.GAS_BUDGET_SCALE_BPS_EVM_8453 = "12000";
+        process.env.GAS_BUDGET_OVERRIDES_EVM_8453 = '{"relay":"1500000"}';
+        const budgets = base({ scale_bps: 11_000, overrides: { yieldRelay: 1_650_000n } }).relayGasBudgets();
+        expect(budgets.get("relay")).toBe(1_500_000n);
+        expect(budgets.get("shieldedTransfer")).toBe((RELAY_GAS_BUDGET.shieldedTransfer * 12n) / 10n);
+        expect(budgets.get("yieldRelay")).toBe((RELAY_GAS_BUDGET.yieldRelay * 12n) / 10n); // config override replaced, scale applies
+    });
+
+    it("fails loudly on a malformed env value instead of falling back", () => {
+        process.env.GAS_BUDGET_OVERRIDES_EVM_8453 = "{yieldRelay:1}";
+        expect(() => base().relayGasBudgets()).toThrow(/GAS_BUDGET_OVERRIDES_EVM_8453 must be a JSON object/);
+        delete process.env.GAS_BUDGET_OVERRIDES_EVM_8453;
+        process.env.GAS_BUDGET_SCALE_BPS_EVM_8453 = "9000";
+        expect(() => base().relayGasBudgets()).toThrow(/scale_bps must be >= 10000/);
+    });
+});
+
+describe("zEvmSafeChainConfig.gas_budget", () => {
+    const schema = zEvmSafeChainConfig.shape.gas_budget;
+
+    it("defaults to 1× with no overrides when absent", () => {
+        expect(schema.parse(undefined)).toEqual({ scale_bps: 10_000, overrides: {} });
+    });
+
+    it("coerces override values to bigint", () => {
+        expect(schema.parse({ overrides: { yieldRelay: "1650000" } }).overrides).toEqual({ yieldRelay: 1_650_000n });
+    });
+
+    it("fails boot on an unknown action, an unknown key or a scale below 1×", () => {
+        expect(() => schema.parse({ overrides: { yieldRelayy: 1 } })).toThrow();
+        expect(() => schema.parse({ scale: 11_000 })).toThrow();
+        expect(() => schema.parse({ scale_bps: 9_000 })).toThrow();
     });
 });

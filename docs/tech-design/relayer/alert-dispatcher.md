@@ -17,7 +17,10 @@ outage does not produce a message storm.
 balance polling, no RPC access and no signer key. It only forwards what the relayer already
 decided to log. Anything the relayer does not log as `turbo` (or mark with `alert: true`) cannot
 page. Email is not built in v1 (the channel seam exists, see "Telegram delivery and the channel
-seam").
+seam"). This boundary still holds for the on-demand reports feature
+([relayer-reports.md](relayer-reports.md)): that feature's dispatcher-side piece
+(`ReportsController`, `POST /pubsub/reports`) only formats and sends already-gathered text — all
+chain access lives on the relayer, and the dispatcher's ingress gains no new public route at all.
 
 ```mermaid
 sequenceDiagram
@@ -55,7 +58,8 @@ packages/relayer/alert-dispatcher/
   src/main.ts                         Nest bootstrap (PORT, default 8080)
   src/app.module.ts                   wires config, cooldown store, CHANNELS array
   src/pubsub/pubsub.controller.ts     POST /pubsub/alerts
-  src/pubsub/pubsub.schemas.ts        zAlertEvent, zPubSubPushEnvelope
+  src/pubsub/reports.controller.ts    POST /pubsub/reports (relayer-reports.md)
+  src/pubsub/pubsub.schemas.ts        zAlertEvent, zReportEvent, zPubSubPushEnvelope
   src/cooldown/                       IAlertCooldownStore + FirestoreAlertCooldownStore
   src/channel/                        IAlertChannel + TelegramChannel
   src/config/                         env-var-only config (zod-validated at boot)
@@ -133,6 +137,65 @@ The reading can be up to one tx's gas high (gas leaves the balance only once min
 balance read logs a plain, non-alert `warn`; the check never throws or delays the relay. Refilling
 the signer is the funder job's concern (`packages/relayer/funder`), not this alert's.
 
+**Fee-below-cost call site.** `assertFeeCoversGas` in `EVMChainService.writeWithGasCap()`
+(`chain.service/evm.chain.service.ts`) refuses a relay with a 400 when the committed fee, valued in
+native wei, is below estimate × `expectedGasPrice` + `msg.value`. Each refusal is a plain, non-alert
+`logger.error`: a single refusal is a stale quote, the client's fault. Each refusal also feeds the
+module-level `recordFeeRefusal(chainKey, now)` sliding window; when `FEE_REFUSAL_ALERT_THRESHOLD`
+(5) refusals hit one chain within `FEE_REFUSAL_ALERT_WINDOW_MS` (10 min), it logs once
+`logger.error("RELAY FEES BELOW COST on chain <id>: 5 relays refused within 10 min ... users cannot
+relay. Check quote vs broadcast gas price and this chain's gas_budget config. Latest: <action>
+(estimate G gas > budget B).", { alert: true, dedupKey: "relay.feeBelowCost.<chainId>" })` (severity
+`warn`; the parenthetical only when the latest refusal's estimate exceeded the chain's budget for
+the action) and the window restarts, so the next page needs another full burst (the dispatcher
+cooldown dedupes too). A burst means quote and broadcast pricing disagree (gas budget too low on
+that chain, gas-price drift, bad rate, or clients quoting multi-note proofs as one input) and every
+user on that chain may be blocked: usually an operator fault. Budgets are priced per input and
+output note (one-input budget + 110k `extraInput` per extra input + 135k `extraOutput` per output
+beyond the action's base shape — transfer 2, withdrawal 1; the quote prices the request's `inputs`,
+default 1, and `outputs`, default base + inputs − 1, while the cap and the check use the proof's
+real nullifier and output-commitment counts), so a burst of multi-note relays from an SDK that does
+not send them (pre-2026-11-19 SDKs, and swap sessions, which send `inputs` only when the caller
+passes `inputCommitments` at quote time) also trips it; each such refusal tells the client to re-quote with `inputs: N, outputs: M`.
+Likewise a burst of same-chain reshields from SDKs that do not send the swap quote's `deposit`
+(pre-2026-11-21): the route's in-aggregator pool deposit (~480k gas, ~940k into a yield share) is
+not priced, while the cap and check add the surcharge read from the committed calldata
+(`routeDeposit`); each refusal tells the client to re-quote with `deposit` (2026-11-21: all of
+the day's refused `executeUnwrapped` relays were reshields).
+An over-budget burst is fixed by raising that chain's `gas_budget` (`scale_bps` / `overrides`, env
+`GAS_BUDGET_SCALE_BPS_EVM_<id>` / `GAS_BUDGET_OVERRIDES_EVM_<id>`), not the global budgets (2026-11-19:
+Base PPRouter withdrawals at 1.46-1.49M gas vs the 1.3M `yieldRelay` budget paged twice; the
+follow-up gas sample showed those were multi-input proofs priced as one input, which note-count
+pricing now covers). Exception: budgets are in `eth_estimateGas` units, and gasUsed-calibrated
+global numbers trip it everywhere at once (2026-11-20..22: ~31% of one-input mainnet yield
+withdrawals refused, over budget or "gas moved" at ~1-4% headroom); those were recalibrated
+globally with `relay-gas-samples.ts --estimate` (2026-11-22, `yieldRelay` 1.3M → 1.42M). The counter is per process (per Cloud Run
+instance), not fleet-wide.
+
+**Quote operator-fault call sites.** Operator-side quote failures page at severity `warn`, not
+`turbo`, so the quote keeps answering. Each call site passes `{ alert: true, dedupKey }`:
+- `QuoteDeadlineInterceptor` (`quote/quote-deadline.interceptor.ts`): the 503 "Quote deadline
+  exceeded" path (upstream RPC unresponsive) uses `dedupKey` `quote.deadline.<chainType>.<chainId>`,
+  built from the route params, never from free text. The chain id is normalized with `Number()`, as
+  routing does, so `8453`, `08453` and `0x2105` share one cooldown key.
+- `RateProviderService.quote` (`rate_provider/rate_provider.service.ts`): when a rate provider fails
+  to quote (CowSwap outage or rate limit, Curve oracle fault, unpriced asset), the `BadRequest` is
+  preceded by `{ alert: true, dedupKey: "quote.rateProvider.<provider>.<chainId>" }`. Keyed per
+  provider and chain, never per token or message.
+- `calculateFlatFee` / `calculateBpsFee` / `calculateExactBpsFee` (`quote/evm/fee.calculations.ts`)
+  take a `FeeAlertContext` (logger + chainId). The "Asset not relayable" throw (maxRelayFee below
+  relay cost) logs `quote.notRelayable.<chainId>` before the `BadRequest`.
+- `EvmQuoteService` (`quote/evm/evm.quote.service.ts`), before the `BadRequest` throw, for three
+  operator-config faults: `quote.underlyingMisconfigured.<chainId>` (quoter `Underlying` with no
+  underlying configured, or an underlying that is itself a share token), `quote.previewRedeemZero.<chainId>`
+  (`previewRedeem(1 share)` returned 0), and `quote.nativeAssetMissing.<chainId>` (no native asset
+  configured).
+
+Client-input 4xx errors (amount too small, fee over `maxRelayFee`, recipient missing) deliberately
+do not page. They are the caller's fault, not the operator's. The one exception is threshold-based:
+a burst of fee-below-cost refusals on one chain pages (see above), because repeated refusals point to
+operator-side pricing, not to individual stale quotes.
+
 **Publisher (`logger/alert-publisher.ts`).** A plain module, not a Nest provider (it runs with
 no DI container, e.g. in boot validators). Topic from `RELAYER_ALERTS_PUBSUB_TOPIC`, default
 `relayer-alerts`. All errors are swallowed and reported with plain `console.error`, never through
@@ -151,6 +214,8 @@ terminates the process, so a fire-and-forget publish would be killed before reac
 losing exactly the boot-time alerts that matter most. The handler therefore does
 `await flushAlerts()` (bounded, default 3000 ms, never rejects) before rethrowing.
 
+**Termination alert (`main.ts`).** On `SIGTERM` or `SIGINT` the relayer logs `logger.warn("Relayer received <SIGNAL>", { alert: true, dedupKey: "relayer.shutdown" })` (severity `warn`, not `turbo`), then awaits the same bounded `flushAlerts()` (default 3000 ms, never rejects) and exits with code 0. Cloud Run sends SIGTERM before stopping an instance, so the alert fires on platform replacement as well as on a planned redeploy. A hard kill (SIGKILL) or crash sends no shutdown alert. The bound keeps the exit inside Cloud Run's SIGTERM grace period (about 10 s).
+
 ## HTTP Route Contract
 
 `POST /pubsub/alerts` with the standard Pub/Sub push envelope
@@ -163,6 +228,10 @@ no app-level JWT check, same as dust-rescue-service.
 | 204 | Handled: paged, or suppressed by the cooldown. A suppressed message must not be retried. |
 | 400 | Malformed envelope, bad base64/JSON, or invalid `AlertEvent`. Permanently undeliverable. |
 | 5xx | A channel failed. The cooldown claim is rolled back and Pub/Sub redelivers. |
+
+A sibling route, `POST /pubsub/reports`, delivers on-demand report results (the reverse direction,
+triggered by a Telegram command on the relayer rather than a relayer log line) — same envelope
+handling, no cooldown involved. See [relayer-reports.md](relayer-reports.md).
 
 ## Cooldown Design
 
@@ -198,6 +267,11 @@ the bot token.
 provides a `CHANNELS` array containing only Telegram in v1; adding email means implementing the
 interface and adding it to that array behind its own enable flag. The route, cooldown and event
 schema do not change.
+
+`TelegramChannel.send()`'s Bot API call is factored into a private `sendText(text)`; `sendReport()`
+(used by `ReportsController`, [relayer-reports.md](relayer-reports.md)) calls the same `sendText`
+with `formatReport()`'s output instead of `formatAlert()`'s — same HTML-escape-and-truncate shape,
+a status prefix instead of a severity badge, no cooldown involved.
 
 ## Language Decision Record
 
@@ -248,6 +322,10 @@ expectation, not a measurement.
 - Cooldown window (900 s) is untuned against real on-call experience.
 - Event schema is hand-mirrored; guarded only by the shared fixture test.
 - Alerting path is implicit via the transport (a `turbo` log pages without a call-site marker).
+- Quote alerts cover only the EVM paths listed above. Not covered: all Stellar quote-service
+  `BadRequest` throws. Those stay log-only (or silent) until added.
+- Fee-below-cost burst counter (`relay.feeBelowCost.<chainId>`) is per instance: refusals spread
+  across several Cloud Run instances may never reach the threshold on any one of them.
 - Poison messages (400) are not dead-lettered unless the subscription is configured to do so.
 
 ---
@@ -256,5 +334,18 @@ expectation, not a measurement.
 
 | Version | Change |
 | --- | --- |
+| 1.8.5 | 2026-11-22 - Fee-below-cost call site: budgets are in `eth_estimateGas` units; notes the 2026-11-20..22 global recalibration (gasUsed-sized budgets refused ~31% of one-input mainnet yield withdrawals) as the exception to per-chain `gas_budget` fixes. |
+| 1.8.4 | 2026-11-22 - Fee-below-cost call site: swap sessions now send `inputs` when the caller passes `inputCommitments` at quote time (no longer "do not send `inputs` yet"). Alert text unchanged. |
+| 1.8.3 | 2026-11-21 - Fee-below-cost call site: burst causes now include same-chain reshields quoted without the swap quote's `deposit` (pre-2026-11-21 SDKs); the relay-time budget adds the reshield deposit surcharge read from the committed calldata. |
+| 1.8.2 | 2026-11-19 - Fee-below-cost call site: budgets are per input and output note (110k `extraInput` per extra input, was 250k, + 135k `extraOutput` per output beyond the base shape; quote prices `inputs`/`outputs`, cap and check on the proof's real nullifier and output-commitment counts); refusals ask for a re-quote with `inputs: N, outputs: M`. Alert text unchanged. |
+| 1.8.1 | 2026-11-19 - Fee-below-cost call site: burst causes now include clients quoting multi-input proofs as one input (old SDKs, swap/reshield sessions that do not send `inputs`); budgets are per input note (250k `extraInput` per extra input, cap and check on the proof's real nullifier count); the Base 1.46-1.49M incident is attributed to multi-input proofs priced as one input. Alert text unchanged. |
+| 1.8.0 | 2026-11-19 - Fee-below-cost alert text now points at the chain's `gas_budget` config ("Check quote vs broadcast gas price and this chain's gas_budget config") and appends `(estimate G gas > budget B)` when the latest refusal was over the chain's budget; remedy for an over-budget burst is that chain's `gas_budget` (`scale_bps` / `overrides`), not the global budgets. |
+| 1.7.0 | 2026-11-19 - Fee-below-cost call site: 5 `assertFeeCoversGas` refusals on one chain within 10 min (per-instance sliding window, `recordFeeRefusal`) log once with `dedupKey` `relay.feeBelowCost.<chainId>` (severity `warn`); single refusals stay non-paging. |
+| 1.6.0 | 2026-11-03 - Termination alert: `SIGTERM` / `SIGINT` log `warn` with `dedupKey` `relayer.shutdown` and await the bounded `flushAlerts()` before `process.exit(0)` (`main.ts`). Fires on Cloud Run replacement and planned redeploys. |
+| 1.5.1 | 2026-10-23 - Deadline alert key normalizes the route chain id with `Number()` (as routing does), so equivalent spellings share one cooldown key. |
+| 1.5.0 | 2026-10-23 - Rate-provider quote failures (`quote.rateProvider.<provider>.<chainId>`) now page at `warn`, so CowSwap outages and rate limits are visible to operators. |
+| 1.4.0 | 2026-10-23 - `capFee` "Asset not relayable" (`quote.notRelayable.<chainId>`) now pages at `warn`: the fee helpers in `quote/evm/fee.calculations.ts` take a `FeeAlertContext` (logger + chainId). Stellar throws still do not page. |
+| 1.3.0 | 2026-10-23 - Quote operator-fault call sites: `QuoteDeadlineInterceptor` 503 path (`quote.deadline.<chainType>.<chainId>`) and three `EvmQuoteService` config faults (`quote.underlyingMisconfigured`, `quote.previewRedeemZero`, `quote.nativeAssetMissing`) page at `warn`; client-input 4xx and `capFee` / Stellar throws do not. |
+| 1.2.0 | 2026-10-22 - On-demand reports (reverse direction): `ReportsController` (`POST /pubsub/reports`), `zReportEvent`, `TelegramChannel.sendReport()`/`formatReport()`. Full design in [relayer-reports.md](relayer-reports.md); this service's own ingress and threat model are unchanged. |
 | 1.1.0 | 2026-10-18 - Low-balance call site: `EVMChainService.broadcast()` fire-and-forget `checkSignerBalance()` pages (`warn`, `dedupKey` `relayer.lowBalance.<chainId>`) when the signer's native balance is below `LOW_BALANCE_ALERT_WEI_EVM_<id>` (per chain only, wei, unset = off). |
 | 1.0.0 | 2026-10-16 - Initial design and implementation: relayer AlertTransport + publisher, `alert-dispatcher` Cloud Run service (Pub/Sub push, Firestore cooldown, Telegram channel), shared wire-format fixture, deploy workflow. |

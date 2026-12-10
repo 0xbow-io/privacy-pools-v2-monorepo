@@ -78,12 +78,21 @@ export const winstonConfig: winston.LoggerOptions = {
     ],
 };
 
+// One winston logger for the whole process. winston registers listeners on every transport each time a
+// logger is created with it, and AlertTransport keeps references to them, so creating one per FATLogger
+// (a new one per request for request-scoped providers) leaked every logger and grew the heap without bound.
+let sharedLogger: winston.Logger | undefined;
+function getSharedLogger(): winston.Logger {
+    sharedLogger ??= winston.createLogger(winstonConfig);
+    return sharedLogger;
+}
+
 export class FATLogger implements LoggerService {
     private logger: winston.Logger;
     private requestId?: string;
 
     constructor(private context?: string) {
-        this.logger = winston.createLogger(winstonConfig);
+        this.logger = getSharedLogger();
     }
 
     setRequestId(requestId: string | undefined) {

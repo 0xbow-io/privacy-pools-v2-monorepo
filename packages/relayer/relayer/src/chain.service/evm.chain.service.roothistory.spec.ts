@@ -1,4 +1,5 @@
 import { Test, TestingModule } from "@nestjs/testing";
+import { DEFAULT_RELAY_GAS_BUDGETS } from "../quote/evm/relay_gas_budget";
 import { BadRequestException } from "@nestjs/common";
 import { MAX_BATCH } from "@privacy-pools-v2/core-sdk/batch-fee";
 import { EVMChainService } from "./evm.chain.service";
@@ -55,6 +56,7 @@ function makePayload(): EvmRelayBatchSDKPayload {
         proofs: [minimalProof],
         transactParams: [{ processor: "0x0000000000000000000000000000000000000000", data: "0x00" }],
         noteData: [[]],
+        committedFeeWei: 10n ** 30n, // covers any cost: the fee check is not under test here
     } as unknown as EvmRelayBatchSDKPayload;
 }
 
@@ -66,6 +68,7 @@ describe("EVM chain service — assertBatchFitsRootHistory fail-fast", () => {
     const mockConfigService = {
         signerPrivateKey: jest.fn().mockReturnValue(FIRST_ANVIL_PKEY),
         relayGasCapMultiplier: jest.fn().mockReturnValue(3n),
+        relayGasBudgets: jest.fn().mockReturnValue(DEFAULT_RELAY_GAS_BUDGETS),
         chainConfig: jest.fn().mockReturnValue({ name: "anvil" }),
         nativeCurrency: jest.fn().mockReturnValue({ name: "Ether", symbol: "ETH", decimals: 18 }),
         rpcUrl: jest.fn().mockReturnValue("http://localhost:8545"),
@@ -102,6 +105,7 @@ describe("EVM chain service — assertBatchFitsRootHistory fail-fast", () => {
         jest.spyOn(service as unknown as { client: () => unknown }, "client").mockResolvedValue(
             mockPublicClient
         );
+        jest.spyOn(service as unknown as { relayGasPrice: () => Promise<bigint> }, "relayGasPrice").mockResolvedValue(1n);
         jest.spyOn(service as unknown as { signer: () => unknown }, "signer").mockResolvedValue(
             mockWalletClient
         );

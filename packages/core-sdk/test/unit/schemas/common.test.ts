@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { DecimalRepresentationToHexSchema } from "../../../src/internal.js";
+import { DecimalRepresentationToHexSchema, OwnerAddressFieldSchema } from "../../../src/internal.js";
 
 describe("DecimalRepresentationToHexSchema", () => {
     it("convert decimal string '0' to 64-char-padded zero hex", () => {
@@ -56,5 +56,23 @@ describe("DecimalRepresentationToHexSchema", () => {
 
     it("reject null", () => {
         expect(() => DecimalRepresentationToHexSchema.parse(null)).toThrow();
+    });
+});
+
+describe("OwnerAddressFieldSchema", () => {
+    it("accept a 20-byte EVM address (identity field conversion)", () => {
+        expect(OwnerAddressFieldSchema.safeParse("0x" + "ab".repeat(20)).success).toBe(true);
+    });
+
+    it("accept a 32-byte field element (e.g. a converted Stellar StrKey)", () => {
+        expect(OwnerAddressFieldSchema.safeParse("0x" + "0c".repeat(32)).success).toBe(true);
+    });
+
+    it("reject a raw StrKey", () => {
+        expect(OwnerAddressFieldSchema.safeParse(`G${"A".repeat(55)}`).success).toBe(false);
+    });
+
+    it("reject a truncated field value", () => {
+        expect(OwnerAddressFieldSchema.safeParse("0x" + "0c".repeat(31)).success).toBe(false);
     });
 });

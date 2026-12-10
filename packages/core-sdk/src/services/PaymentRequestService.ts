@@ -1,3 +1,5 @@
+import type { ZodType } from "zod";
+
 import type {
     Address,
     GeneratePaymentRequestParams,
@@ -20,13 +22,13 @@ import type {
     StoredPaymentRequestRecord,
 } from "../internal.js";
 import {
+    AddressSchema,
     bigintToHex,
     DEFAULT_REQUEST_EXPIRY_MS,
-    GeneratePaymentRequestParamsSchema,
     InvalidPaymentRequestParams,
     InvalidPaymentRequestState,
+    makePaymentRequestSchemas,
     PaymentRequestNotFoundError,
-    PaymentRequestServiceStateSchema,
     SCAN_EXPIRY_GRACE_MS,
 } from "../internal.js";
 
@@ -39,23 +41,38 @@ const DEFAULT_SLOT_COUNT = 5;
  * `paymentId`, ephemeral X25519 paymentKeyPair, recipient-chosen `tag`, and N
  * `(noteAddressHash, noteSecret)` slots; persists them via a storage adapter; and
  * exposes lookup + fulfillment-marking methods used by note discovery.
+ *
+ * Generic over the chain's address type `TAddress`. The owner address reaches the Poseidon and
+ * HKDF layers only through `addressFieldConverter.toField`, the same conversion
+ * `PoolSessionDeposit` and `PoolSessionNoteDiscovery` apply, so the slots a request publishes are
+ * the ones discovery recomputes. EVM's conversion is the identity, so EVM output is unchanged.
  */
-export class PaymentRequestService implements IPaymentRequestService {
-    private readonly ownerAddress: Address;
+export class PaymentRequestService<TAddress = Address> implements IPaymentRequestService<TAddress> {
+    private readonly ownerAddress: TAddress;
+    private readonly ownerAddressField: Hex;
     private readonly cryptoService: ICryptoService;
     private readonly hashService: IHashService;
     private readonly noteComputationService: INoteComputationService;
     private readonly keystoreManager: IKeystoreManager;
-    private readonly storageAdapter: IPaymentRequestStorageAdapter;
+    private readonly storageAdapter: IPaymentRequestStorageAdapter<TAddress>;
+    private readonly schemas: ReturnType<typeof makePaymentRequestSchemas<TAddress>>;
     private readonly expiryMs: number;
     private readonly logger?: ILogger;
-    private requests: Map<Hex, PaymentRequestRecord>;
+    private requests: Map<Hex, PaymentRequestRecord<TAddress>>;
 
     constructor(
-        config: PaymentRequestServiceConfig,
+        config: PaymentRequestServiceConfig<TAddress>,
         dependencies?: PaymentRequestServiceDependencies,
     ) {
         this.ownerAddress = config.ownerAddress;
+        // No converter = EVM, whose field conversion is the identity (`EvmAddressFieldConverter`).
+        // Converted once: the owner is fixed for the service's lifetime.
+        this.ownerAddressField = config.addressFieldConverter
+            ? config.addressFieldConverter.toField(config.ownerAddress)
+            : (config.ownerAddress as unknown as Hex);
+        this.schemas = makePaymentRequestSchemas(
+            config.addressSchema ?? (AddressSchema as unknown as ZodType<TAddress>),
+        );
         this.cryptoService = config.cryptoService;
         this.hashService = config.hashService;
         this.noteComputationService = config.noteComputationService;
@@ -72,7 +89,7 @@ export class PaymentRequestService implements IPaymentRequestService {
             );
         }
         this.logger = dependencies?.logger;
-        this.requests = new Map<Hex, PaymentRequestRecord>();
+        this.requests = new Map<Hex, PaymentRequestRecord<TAddress>>();
 
         this.logger?.debug("PaymentRequestService initialized");
     }
@@ -97,8 +114,10 @@ export class PaymentRequestService implements IPaymentRequestService {
      * @inheritdoc IPaymentRequestService.generate
      * @throws {InvalidPaymentRequestParams} If the parameters fail schema validation.
      */
-    async generate(params: GeneratePaymentRequestParams): Promise<PaymentRequestRecord> {
-        const validated = GeneratePaymentRequestParamsSchema.safeParse(params);
+    async generate(
+        params: GeneratePaymentRequestParams<TAddress>,
+    ): Promise<PaymentRequestRecord<TAddress>> {
+        const validated = this.schemas.generatePaymentRequestParamsSchema.safeParse(params);
         if (!validated.success) {
             throw new InvalidPaymentRequestParams(validated.error.issues[0].message);
         }
@@ -113,18 +132,18 @@ export class PaymentRequestService implements IPaymentRequestService {
         for (let i = 0; i < slotCount; i++) {
             const noteSecret = this.cryptoService.generateSecret();
             const noteAddressHash = this.noteComputationService.computeNoteAddressHash(
-                this.ownerAddress,
+                this.ownerAddressField,
                 noteSecret,
             );
             noteSecretsMap.set(noteAddressHash, noteSecret);
         }
 
-        const record: PaymentRequestRecord = {
+        const record: PaymentRequestRecord<TAddress> = {
             paymentId,
             noteAddressHashes: Array.from(noteSecretsMap.keys()),
             noteSecretsMap,
             amount: validated.data.amount,
-            tokenId: validated.data.tokenId,
+            tokenId: validated.data.tokenId as TAddress,
             tag,
             paymentPubKey: paymentKeyPair.publicKey,
             paymentPrivKey: paymentKeyPair.privateKey,
@@ -155,7 +174,9 @@ export class PaymentRequestService implements IPaymentRequestService {
     /**
      * @inheritdoc IPaymentRequestService.list
      */
-    async list(filter?: { status?: PaymentRequestStatus }): Promise<PaymentRequestRecord[]> {
+    async list(filter?: {
+        status?: PaymentRequestStatus;
+    }): Promise<PaymentRequestRecord<TAddress>[]> {
         const all = Array.from(this.requests.values());
         if (!filter?.status) return all;
         return all.filter((r) => r.status === filter.status);
@@ -164,14 +185,14 @@ export class PaymentRequestService implements IPaymentRequestService {
     /**
      * @inheritdoc IPaymentRequestService.getOpenRequests
      */
-    async getOpenRequests(): Promise<PaymentRequestRecord[]> {
+    async getOpenRequests(): Promise<PaymentRequestRecord<TAddress>[]> {
         return this.list({ status: "OPEN" });
     }
 
     /**
      * @inheritdoc IPaymentRequestService.getScannableRequests
      */
-    async getScannableRequests(): Promise<PaymentRequestRecord[]> {
+    async getScannableRequests(): Promise<PaymentRequestRecord<TAddress>[]> {
         return Array.from(this.requests.values()).filter(
             (r) => r.status !== "ARCHIVED" && r.scanRetiredAt === undefined,
         );
@@ -287,7 +308,7 @@ export class PaymentRequestService implements IPaymentRequestService {
     /**
      * @inheritdoc IPaymentRequestService.exportState
      */
-    exportState(): SerializedPaymentRequestRecord[] {
+    exportState(): SerializedPaymentRequestRecord<TAddress>[] {
         return Array.from(this.requests.values()).map((r) => {
             const stored = this.dehydrate(r);
             return { ...stored, noteSecretsMap: Array.from(stored.noteSecretsMap.entries()) };
@@ -298,13 +319,18 @@ export class PaymentRequestService implements IPaymentRequestService {
      * @inheritdoc IPaymentRequestService.importState
      * @throws {InvalidPaymentRequestState} If the snapshot fails schema validation.
      */
-    async importState(records: SerializedPaymentRequestRecord[]): Promise<void> {
-        const parsed = PaymentRequestServiceStateSchema.safeParse({ requests: records });
+    async importState(records: SerializedPaymentRequestRecord<TAddress>[]): Promise<void> {
+        const parsed = this.schemas.paymentRequestServiceStateSchema.safeParse({ requests: records });
         if (!parsed.success) {
             throw new InvalidPaymentRequestState(parsed.error.issues[0].message);
         }
 
-        this.requests = new Map(parsed.data.requests.map((r) => [r.paymentId, this.hydrate(r)]));
+        this.requests = new Map(
+            parsed.data.requests.map((r) => [
+                r.paymentId,
+                this.hydrate(r as StoredPaymentRequestRecord<TAddress>),
+            ]),
+        );
         await this.persist();
 
         this.logger?.debug("Imported PaymentRequestService state", {
@@ -336,7 +362,7 @@ export class PaymentRequestService implements IPaymentRequestService {
      * The two are not meant to agree: the grace covers the interval between a sender passing
      * that check and their transaction actually landing.
      */
-    private isPastDeadline(record: PaymentRequestRecord, nowMs: bigint): boolean {
+    private isPastDeadline(record: PaymentRequestRecord<TAddress>, nowMs: bigint): boolean {
         // No stamp = the record predates scan-expiry, so it is grandfathered in and never
         // expires. Expiry must only ever apply to requests generated under a policy the
         // recipient actually had when they created (and shared) the link — retro-applying it
@@ -347,7 +373,7 @@ export class PaymentRequestService implements IPaymentRequestService {
     }
 
     /** Stored record → in-memory record: re-derive the non-persisted private key. */
-    private hydrate(stored: StoredPaymentRequestRecord): PaymentRequestRecord {
+    private hydrate(stored: StoredPaymentRequestRecord<TAddress>): PaymentRequestRecord<TAddress> {
         return {
             ...stored,
             // Pre-#600 snapshots persisted without `consumedSlots`; default so they hydrate cleanly.
@@ -360,7 +386,7 @@ export class PaymentRequestService implements IPaymentRequestService {
     private dehydrate({
         paymentPrivKey: _omit,
         ...stored
-    }: PaymentRequestRecord): StoredPaymentRequestRecord {
+    }: PaymentRequestRecord<TAddress>): StoredPaymentRequestRecord<TAddress> {
         return stored;
     }
 
@@ -368,7 +394,7 @@ export class PaymentRequestService implements IPaymentRequestService {
         const viewingKeyPair = this.keystoreManager.getViewingKeyPair();
         return this.cryptoService.derivePaymentRequestKeyPair(
             viewingKeyPair.privateKey,
-            this.ownerAddress,
+            this.ownerAddressField,
             paymentId,
         );
     }

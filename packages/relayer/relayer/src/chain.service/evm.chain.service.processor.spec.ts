@@ -1,4 +1,5 @@
 import { Test, TestingModule } from "@nestjs/testing";
+import { DEFAULT_RELAY_GAS_BUDGETS } from "../quote/evm/relay_gas_budget";
 import { BadRequestException } from "@nestjs/common";
 import { EVMChainService } from "./evm.chain.service";
 import { EvmConfigService } from "../config/evm/evm-config.service";
@@ -28,7 +29,7 @@ const minimalProof = {
     ],
     pC: [0n, 0n],
     pubSignals: [[], [], [0n], [0n], [0n], [1n], [0n], [0n]],
-    parsedPubSignals: { nullifierHashes: ["0xdeadbeef"] },
+    parsedPubSignals: { nullifierHashes: ["0xdeadbeef"], outputCommitments: ["0xout01"] },
 } as unknown as ReshapedProof;
 
 function makePayload(overrides: Partial<EvmRelaySDKPayload> = {}): EvmRelaySDKPayload {
@@ -36,6 +37,7 @@ function makePayload(overrides: Partial<EvmRelaySDKPayload> = {}): EvmRelaySDKPa
         proof: minimalProof,
         noteData: [],
         data: "0x00",
+        committedFeeWei: 10n ** 30n, // covers any cost: the fee check is not under test here
         ...overrides,
     } as unknown as EvmRelaySDKPayload;
 }
@@ -46,6 +48,7 @@ describe("EVM chain service — simulateAndWriteRelay processor routing", () => 
     const mockConfigService = {
         signerPrivateKey: jest.fn().mockReturnValue(FIRST_ANVIL_PKEY),
         relayGasCapMultiplier: jest.fn().mockReturnValue(3n),
+        relayGasBudgets: jest.fn().mockReturnValue(DEFAULT_RELAY_GAS_BUDGETS),
         chainConfig: jest.fn().mockReturnValue({ name: "anvil" }),
         nativeCurrency: jest.fn().mockReturnValue({ name: "Ether", symbol: "ETH", decimals: 18 }),
         rpcUrl: jest.fn().mockReturnValue("http://localhost:8545"),
@@ -65,6 +68,7 @@ describe("EVM chain service — simulateAndWriteRelay processor routing", () => 
             writeContract,
         };
         jest.spyOn(service as unknown as { client: () => unknown }, "client").mockResolvedValue(mockPublicClient);
+        jest.spyOn(service as unknown as { relayGasPrice: () => Promise<bigint> }, "relayGasPrice").mockResolvedValue(1n);
         jest.spyOn(service as unknown as { signer: () => unknown }, "signer").mockResolvedValue(mockWalletClient);
         return { simulateContract, writeContract };
     }
@@ -136,6 +140,7 @@ describe("EVM chain service — simulateAndWriteRelay processor routing", () => 
             writeContract: jest.fn(),
         };
         jest.spyOn(service as unknown as { client: () => unknown }, "client").mockResolvedValue(mockPublicClient);
+        jest.spyOn(service as unknown as { relayGasPrice: () => Promise<bigint> }, "relayGasPrice").mockResolvedValue(1n);
         jest.spyOn(service as unknown as { signer: () => unknown }, "signer").mockResolvedValue(mockWalletClient);
 
         await expect(

@@ -2,6 +2,12 @@
 
 All notable changes to `@privacy-pools-v2/relayer` are documented in this file.
 
+## 1.1.0 — 2026-11-23
+
+- Gas budgets are calibrated in `eth_estimateGas` units, the unit the broadcast cap and the fee check compare against, not receipt `gasUsed` (which runs ~2-25% lower). The old numbers refused ~31% of one-input mainnet yield withdrawals and the 2-input Arbitrum relays.
+- Swap quotes take an optional `deposit` (`"pool"` / `"yield"`): a same-chain reshield whose route deposits into the pool is priced with a 650k / 1.2M gas surcharge. At relay time the deposit is read from the committed calldata, never from the request.
+- `scripts/relay-gas-samples.ts --estimate` excludes (and counts) txs it cannot re-estimate instead of mixing in their `gasUsed`.
+
 ## 1.0.1 — 2026-10-20
 
 - Version bump only; no changes.

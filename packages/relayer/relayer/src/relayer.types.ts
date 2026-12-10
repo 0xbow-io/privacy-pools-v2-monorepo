@@ -113,6 +113,10 @@ export interface IFullConfig {
 export interface IBaseQuoteRequest {
     asset: EvmAddress;
     commit: boolean;
+    /// Input notes the proof will spend (default 1); the fee is priced for this count.
+    inputs?: number;
+    /// Output notes the proof will create (default: one more per extra input).
+    outputs?: number;
 }
 
 export type ITransferQuoteRequest = IBaseQuoteRequest;

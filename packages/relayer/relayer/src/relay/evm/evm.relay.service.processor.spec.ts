@@ -1,4 +1,6 @@
 import { Test, TestingModule } from "@nestjs/testing";
+import { decodeFeeSplit } from "./fee_abi";
+import { EvmQuoteService } from "../../quote/evm/evm.quote.service";
 import { mock } from "jest-mock-extended";
 import { BadRequestException } from "@nestjs/common";
 import { getAddress } from "viem";
@@ -110,6 +112,8 @@ describe("EvmRelayService.withdrawal — processor allowlist + minUnderlyingOut"
                 { provide: DustRescuePricingService, useValue: dustRescuePricing },
                 { provide: DustRescueForwardingService, useValue: dustRescueForwarding },
                 { provide: YieldZapRegistry, useValue: yieldZapRegistry },
+                // Fee valued 1:1 in native wei (pre-broadcast fee check, EvmQuoteService.feeInNativeWei).
+                { provide: EvmQuoteService, useValue: { feeInNativeWei: jest.fn(async (_asset: string, fee: bigint) => fee) } },
             ],
         }).compile();
 
@@ -148,6 +152,8 @@ describe("EvmRelayService.withdrawal — processor allowlist + minUnderlyingOut"
         const [payload] = contractService.sdkWithdraw.mock.calls[0];
         expect(payload.processorAddress).toBe(ALLOWED_PROCESSOR);
         expect(payload.minUnderlyingOut).toBe(minUnderlyingOut);
+        // Pre-broadcast fee check: the committed fee, valued in native wei (1:1 mock here).
+        expect(payload.committedFeeWei).toBe(decodeFeeSplit(payload.data).feeAmount);
     });
 
     it("default minUnderlyingOut to 0n when the client omits it", async () => {

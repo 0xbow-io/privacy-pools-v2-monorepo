@@ -50,9 +50,7 @@ import { CHAIN_CONTEXT } from "../core/chain-context.token";
 import type { ChainContext } from "../core/chain-context.token";
 import { Gas, Wei } from "../quote/evm/unit.types";
 import {
-    RELAY_GAS_BUDGET,
-    relayBatchGasBudget,
-    relaySwapGasBudget,
+    relayCostWei,
     relayGasCap,
     relayGasLimit,
 } from "../quote/evm/relay_gas_budget";
@@ -69,6 +67,7 @@ import { ALL_CONTRACT_ERRORS } from "./contract_errors";
 import type { EvmRelaySDKPayload, EvmRelaySwapPayload } from "../relay/evm/types";
 import {
     checkAndFixStuckNonce,
+    expectedGasPrice,
     resolveBroadcastFees,
     sendWithAssignedNonce,
     withSignerLock,
@@ -168,6 +167,30 @@ export const RPC_WRITE_TIMEOUT_MS = Number(process.env.RPC_WRITE_TIMEOUT_MS ?? 1
 // broadcast() (stuck-nonce.ts), never by viem's nonceManager cache.
 const publicClientCache = new Map<string, PublicClient>();
 
+/// Fee-below-cost refusal alerting (pre-broadcast fee check, assertFeeCoversGas). A single
+/// refusal is a client fault (stale quote: gas rose between quote and relay) and never pages.
+/// A burst on one chain means quote and broadcast pricing disagree (gas budget too low for a
+/// path, gas-price source drift, a bad rate) and every user on that chain is blocked — an
+/// operator fault. FEE_REFUSAL_ALERT_THRESHOLD refusals within FEE_REFUSAL_ALERT_WINDOW_MS
+/// page once (alert-dispatcher cooldown, 15 min, dedupes repeats). In-process: counted per
+/// Cloud Run instance, not fleet-wide. Not reset between tests (see package CLAUDE.md §8).
+export const FEE_REFUSAL_ALERT_THRESHOLD = 5;
+export const FEE_REFUSAL_ALERT_WINDOW_MS = 10 * 60_000;
+const feeRefusalTimes = new Map<ChainKey, number[]>();
+
+/// Records one refusal for `key` at `now`; true when this one completes a burst (the window
+/// then starts over, so the next page needs another full burst).
+export function recordFeeRefusal(key: ChainKey, now: number): boolean {
+    const recent = (feeRefusalTimes.get(key) ?? []).filter((t) => now - t < FEE_REFUSAL_ALERT_WINDOW_MS);
+    recent.push(now);
+    if (recent.length >= FEE_REFUSAL_ALERT_THRESHOLD) {
+        feeRefusalTimes.delete(key);
+        return true;
+    }
+    feeRefusalTimes.set(key, recent);
+    return false;
+}
+
 // Signer balance below which a broadcast pages operators, in wei; unset = no check. Per chain
 // only (no global fallback): one native amount means very different things on mainnet and BSC.
 // The funder job (packages/relayer/funder) refills the signer on its own schedule; this alert is
@@ -233,13 +256,18 @@ export class EVMChainService {
         });
     }
 
+    /// The gas price quotes are priced at: the same expectedGasPrice the pre-broadcast fee
+    /// check prices the relay at (latest base fee + max(RPC tip, MIN_PRIORITY_FEE_WEI floor);
+    /// eth_gasPrice without a base fee), so a fresh quote passes that check unless gas moves
+    /// between quote and relay. Was bare eth_gasPrice, which ignores the tip floor: on
+    /// 2026-11-19 mainnet quotes ran ~19% below what broadcasts paid. Cached GAS_PRICE_TTL_MS.
     async getGasPrice(): Promise<Wei> {
         const now = Date.now();
         const key = chainKey(ChainType.EVM, this.chainId);
         const cached = gasPriceCache.get(key);
         if (cached && now < cached.expiresAt) return cached.value;
         const client = await this.client();
-        const value = Wei(await client.getGasPrice());
+        const value = Wei(await this.relayGasPrice(client));
         gasPriceCache.set(key, { value, expiresAt: now + GAS_PRICE_TTL_MS });
         return value;
     }
@@ -508,7 +536,7 @@ export class EVMChainService {
         const walletClient = await this.signer();
         try {
             const publicClient = await this.client();
-            const cap = relayGasCap(RELAY_GAS_BUDGET.relaySwap, this.config.relayGasCapMultiplier());
+            const cap = relayGasCap(this.config.relayGasBudgets().get("relaySwap"), this.config.relayGasCapMultiplier());
             const estimate = await publicClient.estimateGas({
                 account: walletClient.account,
                 to: params.to,
@@ -645,7 +673,10 @@ export class EVMChainService {
         walletClient: ConnectedWalletClient,
         request: TRequest,
         budget: Gas,
-        action: string
+        action: string,
+        committedFeeWei: bigint,
+        inputs = 1,
+        outputs = 1
     ): Promise<WriteContractReturnType> {
         const cap = relayGasCap(budget, this.config.relayGasCapMultiplier());
         const estimate = await publicClient.estimateContractGas(
@@ -659,6 +690,9 @@ export class EVMChainService {
             this.logger.error(error);
             throw new BadRequestException(error);
         }
+        // simulateContract's request carries the call's msg.value (extraGas / swap nativeGas).
+        const { value } = request as { value?: bigint };
+        await this.assertFeeCoversGas(publicClient, value ?? 0n, estimate, budget, committedFeeWei, action, inputs, outputs);
         // `request` is exactly what simulateContract handed back (the same object the
         // un-capped path passed straight to writeContract); only `gas` (estimate + headroom),
         // the nonce and the fees are added.
@@ -669,6 +703,67 @@ export class EVMChainService {
                 ...tx,
             } as unknown as Parameters<ConnectedWalletClient["writeContract"]>[0])
         );
+    }
+
+    /// Pre-broadcast profitability check: refuses (HTTP 400, nothing signed, no gas spent)
+    /// a relay whose committed fee, valued in native wei at relay time, is below what the
+    /// broadcast will cost the relayer — the estimate at the gas price it will actually pay
+    /// (latest base fee + broadcast tip, expectedGasPrice) plus any native value it fronts.
+    /// Strict, no tolerance: a fee signed at a lower gas price than the current one, or for
+    /// a path whose real gas exceeds its priced budget, is re-quoted rather than relayed at a
+    /// loss (2026-11-19: ppETH withdrawals priced at 1.1M gas burned ~1.18M each).
+    private async assertFeeCoversGas(
+        publicClient: PublicClient,
+        value: bigint,
+        estimate: bigint,
+        budget: Gas,
+        committedFeeWei: bigint,
+        action: string,
+        inputs = 1,
+        outputs = 1
+    ): Promise<void> {
+        const gasPrice = await this.relayGasPrice(publicClient);
+        const cost = relayCostWei(estimate, gasPrice, value);
+        if (committedFeeWei >= cost) return;
+        // Two causes, told apart for the client and the operator: the estimate is over the gas
+        // this chain prices the action at (a re-quote prices the same budget, so it cannot help
+        // until the operator raises this chain's gas_budget), or the gas price rose since the quote.
+        const cause =
+            estimate > budget
+                ? `This transaction needs ${estimate} gas but the relayer prices it at ${budget} gas on this chain, ` +
+                  `so a new quote will not cover it until the relayer's gas budget is raised. Request a new quote and retry later.`
+                : inputs > 1 || outputs > 2
+                  ? `This proof spends ${inputs} input notes into ${outputs} output notes; if the quote was requested without ` +
+                    `\`inputs: ${inputs}, outputs: ${outputs}\` (older SDKs price one input), request a new quote with them and ` +
+                    `retry. Otherwise gas prices have moved since the quote — request a new quote and retry.`
+                  : action.startsWith("RelaySwaps")
+                    ? `If this is a same-chain reshield and the quote was requested without \`deposit\` (older SDKs ` +
+                      `do not send it), request a new quote with it and retry. Otherwise gas prices have moved since ` +
+                      `the quote — request a new quote and retry.`
+                    : `Gas prices have moved since the quote — request a new quote and retry.`;
+        const error =
+            `${action} rejected: the quoted relay fee no longer covers the transaction cost ` +
+            `(fee worth ${committedFeeWei} wei; cost ${cost} wei = ${estimate} gas × ${gasPrice} wei/gas` +
+            `${value > 0n ? ` + ${value} wei native value` : ""}). ` +
+            cause;
+        this.logger.error(error);
+        if (recordFeeRefusal(chainKey(ChainType.EVM, this.chainId), Date.now())) {
+            // Operator alert (package CLAUDE.md §4b): a burst, not one stale quote.
+            this.logger.error(
+                `RELAY FEES BELOW COST on chain ${this.chainId}: ${FEE_REFUSAL_ALERT_THRESHOLD} relays refused within ` +
+                    `${FEE_REFUSAL_ALERT_WINDOW_MS / 60_000} min because the quoted fee no longer covered gas — users ` +
+                    `cannot relay. Check quote vs broadcast gas price and this chain's gas_budget config. Latest: ${action}` +
+                    `${estimate > budget ? ` (estimate ${estimate} gas > budget ${budget})` : ""}.`,
+                { alert: true, dedupKey: `relay.feeBelowCost.${this.chainId}` }
+            );
+        }
+        throw new BadRequestException(error);
+    }
+
+    /// The per-gas price the fee check prices a broadcast at (expectedGasPrice). Its own
+    /// method so specs that are not about the fee check can stub it (like client/signer).
+    private async relayGasPrice(publicClient: PublicClient): Promise<bigint> {
+        return expectedGasPrice(publicClient, this.chainId);
     }
 
     /// The single broadcast path. Under a per-chain+signer lock (stuck-nonce.ts):
@@ -817,8 +912,11 @@ export class EVMChainService {
                     publicClient,
                     walletClient,
                     request,
-                    RELAY_GAS_BUDGET.shieldedTransfer,
-                    "PoolVault transact"
+                    this.config.relayGasBudgets().shieldedTransfer(payload.proof.parsedPubSignals.nullifierHashes.length, payload.proof.parsedPubSignals.outputCommitments.length),
+                    "PoolVault transact",
+                    payload.committedFeeWei,
+                    payload.proof.parsedPubSignals.nullifierHashes.length,
+                    payload.proof.parsedPubSignals.outputCommitments.length
                 );
             } catch (error) {
                 this.failWrite(error, "PoolVault transact");
@@ -832,11 +930,17 @@ export class EVMChainService {
             throw new BadRequestException(`Swaps not supported for chain ${this.config.chainId()}`);
         }
         return this.withNullifierLock(payload.proof.parsedPubSignals.nullifierHashes, async () => {
-            const { proof, data, noteData, nativeGas, zap, b2GasSwap } = payload;
+            const { proof, data, noteData, nativeGas, zap, b2GasSwap, deposit } = payload;
             const { pA, pB, pC, pubSignals } = proof;
             // B2 (swapValue > 0) runs an extra in-contract gas swap, and executeUnwrapped (a zap is
-            // set) redeems a yield share first; the quote surcharged both, so the cap allows them.
-            const swapBudget = relaySwapGasBudget(b2GasSwap === true, zap !== undefined);
+            // set) redeems a yield share first, and a reshield route deposits into the pool (deposit,
+            // read from the committed calldata); the quote surcharged all three, so the cap allows them.
+            const swapBudget = this.config.relayGasBudgets().relaySwap(
+                b2GasSwap === true,
+                zap !== undefined,
+                payload.proof.parsedPubSignals.nullifierHashes.length,
+                deposit
+            );
 
             const [walletClient, publicClient] = await Promise.all([this.signer(), this.client()]);
             try {
@@ -857,7 +961,10 @@ export class EVMChainService {
                         walletClient,
                         request,
                         swapBudget,
-                        "RelaySwaps executeUnwrapped"
+                        "RelaySwaps executeUnwrapped",
+                        payload.committedFeeWei,
+                        payload.proof.parsedPubSignals.nullifierHashes.length,
+                        payload.proof.parsedPubSignals.outputCommitments.length
                     );
                 }
                 const { request } = await publicClient.simulateContract({
@@ -868,7 +975,7 @@ export class EVMChainService {
                     account: walletClient.account,
                     value: nativeGas,
                 });
-                return await this.writeWithGasCap(publicClient, walletClient, request, swapBudget, "RelaySwaps execute");
+                return await this.writeWithGasCap(publicClient, walletClient, request, swapBudget, "RelaySwaps execute", payload.committedFeeWei, payload.proof.parsedPubSignals.nullifierHashes.length, payload.proof.parsedPubSignals.outputCommitments.length);
             } catch (error) {
                 this.failWrite(error, "RelaySwaps");
             }
@@ -911,8 +1018,11 @@ export class EVMChainService {
                         publicClient,
                         walletClient,
                         request,
-                        RELAY_GAS_BUDGET.yieldRelay,
-                        "PPRouter withdrawToUnderlying"
+                        this.config.relayGasBudgets().relay(true, payload.proof.parsedPubSignals.nullifierHashes.length, payload.proof.parsedPubSignals.outputCommitments.length),
+                        "PPRouter withdrawToUnderlying",
+                        payload.committedFeeWei,
+                        payload.proof.parsedPubSignals.nullifierHashes.length,
+                        payload.proof.parsedPubSignals.outputCommitments.length
                     );
                 } catch (error) {
                     this.failWrite(
@@ -936,7 +1046,7 @@ export class EVMChainService {
                     account: walletClient.account,
                     value: value ?? 0n,
                 });
-                return await this.writeWithGasCap(publicClient, walletClient, request, RELAY_GAS_BUDGET.relay, "Relay");
+                return await this.writeWithGasCap(publicClient, walletClient, request, this.config.relayGasBudgets().relay(false, payload.proof.parsedPubSignals.nullifierHashes.length, payload.proof.parsedPubSignals.outputCommitments.length), "Relay", payload.committedFeeWei, payload.proof.parsedPubSignals.nullifierHashes.length, payload.proof.parsedPubSignals.outputCommitments.length);
             } catch (error) {
                 this.failWrite(error, "Relay");
             }
@@ -986,8 +1096,11 @@ export class EVMChainService {
                     publicClient,
                     walletClient,
                     request,
-                    RELAY_GAS_BUDGET.relay,
-                    "RegisterAndRelay"
+                    this.config.relayGasBudgets().relay(false, payload.proof.parsedPubSignals.nullifierHashes.length, payload.proof.parsedPubSignals.outputCommitments.length),
+                    "RegisterAndRelay",
+                    payload.committedFeeWei,
+                    payload.proof.parsedPubSignals.nullifierHashes.length,
+                    payload.proof.parsedPubSignals.outputCommitments.length
                 );
             } catch (error) {
                 this.failWrite(error, "RegisterAndRelay", "RegisterAndRelay simulation reverted");
@@ -1034,8 +1147,11 @@ export class EVMChainService {
                     publicClient,
                     walletClient,
                     request,
-                    RELAY_GAS_BUDGET.relay,
-                    "RelayAndAnnounce"
+                    this.config.relayGasBudgets().relay(false, payload.proof.parsedPubSignals.nullifierHashes.length, payload.proof.parsedPubSignals.outputCommitments.length),
+                    "RelayAndAnnounce",
+                    payload.committedFeeWei,
+                    payload.proof.parsedPubSignals.nullifierHashes.length,
+                    payload.proof.parsedPubSignals.outputCommitments.length
                 );
             } catch (error) {
                 this.failWrite(error, "RelayAndAnnounce", "RelayAndAnnounce simulation reverted");
@@ -1078,8 +1194,9 @@ export class EVMChainService {
                     publicClient,
                     walletClient,
                     request,
-                    relayBatchGasBudget(proofs.length),
-                    "RelayBatch"
+                    this.config.relayGasBudgets().relayBatch(proofs.length),
+                    "RelayBatch",
+                    payload.committedFeeWei
                 );
             } catch (error) {
                 this.failWrite(error, "RelayBatch", "RelayBatch simulation reverted");

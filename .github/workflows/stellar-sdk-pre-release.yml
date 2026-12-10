@@ -53,17 +53,30 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'pnpm'
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # Bundles @privacy-pools-v2/core-sdk into the tarball (tsup.prerelease.config.ts's
-      # noExternal) so the published package is installable standalone.
+      # core-sdk's declarations are copied into the tarball below, so build it first.
+      - name: Build core-sdk
+        working-directory: packages/core-sdk
+        run: pnpm build
+
+      # Bundles @privacy-pools-v2/core-sdk's own code into the tarball (tsup.prerelease.config.ts's
+      # noExternal) while keeping core-sdk's dependencies external.
       - name: Build stellar-sdk (bundle workspace dependencies)
         working-directory: packages/stellar-sdk
         run: npx tsup --config tsup.prerelease.config.ts
+
+      # prerelease-package.mts runs on Node's built-in type stripping (Node >= 22.18), hence Node 24.
+      # Makes the tarball self-contained: ships core-sdk's .d.ts under dist/core-sdk/ (and
+      # rewrites the re-export to it), and swaps the workspace core-sdk dependency for
+      # core-sdk's own runtime dependencies (+ the @types its declarations import).
+      - name: Make the package standalone (types + core-sdk dependencies)
+        working-directory: packages/stellar-sdk
+        run: node scripts/prerelease-package.mts
 
       - name: Generate pre-release version
         id: version
@@ -89,7 +102,6 @@ jobs:
         run: |
           npm pkg set "version=${{ steps.version.outputs.version }}"
           npm pkg delete "private"
-          npm pkg delete "dependencies.@privacy-pools-v2/core-sdk"
 
       - name: Create npm tarball
         id: pack
@@ -99,6 +111,12 @@ jobs:
           TARBALL=$(ls *.tgz)
           echo "tarball=${TARBALL}" >> $GITHUB_OUTPUT
           echo "Packed: ${TARBALL}"
+
+      # Installs the tarball alone into an empty project, loads it under Node ESM and CJS and
+      # typechecks a strict consumer, so a broken package fails here instead of shipping.
+      - name: Smoke-test the tarball
+        working-directory: packages/stellar-sdk
+        run: node scripts/prerelease-smoke.mjs "${{ steps.pack.outputs.tarball }}"
 
       - name: Package circuit artifacts
         id: circuits
@@ -236,9 +254,9 @@ jobs:
           ### 6. Usage
 
           \`\`\`ts
-          import { LocalCircuitArtifacts } from "@privacy-pools-v2/core-sdk";
+          import { LocalCircuitArtifacts } from "@privacy-pools-v2/stellar-sdk";
 
-          const circuitArtifacts = new LocalCircuitArtifacts("./circuit-artifacts");
+          const circuitArtifacts = new LocalCircuitArtifacts({ baseDir: "./circuit-artifacts" });
           \`\`\`
           EOF
           )"
@@ -276,8 +294,8 @@ jobs:
           echo ""
           echo "  5. Usage:"
           echo ""
-          echo "     import { LocalCircuitArtifacts } from \"@privacy-pools-v2/core-sdk\";"
-          echo "     const circuitArtifacts = new LocalCircuitArtifacts(\"./circuit-artifacts\");"
+          echo "     import { LocalCircuitArtifacts } from \"@privacy-pools-v2/stellar-sdk\";"
+          echo "     const circuitArtifacts = new LocalCircuitArtifacts({ baseDir: \"./circuit-artifacts\" });"
           echo ""
           echo "══════════════════════════════════════════════════════════════"
           echo ""

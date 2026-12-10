@@ -191,6 +191,13 @@ export interface EstimateReshieldParams<TAddress = Address> {
     dustRecipient?: TAddress;
     /** Slippage tolerance (0-1 range). Defaults via swap quote provider. */
     slippage?: number;
+    /**
+     * The input notes the swap will spend (the same ones later passed at relay time). Optional:
+     * when set, every relayer quote of this flow declares `inputs` = their count, so a
+     * multi-note proof is priced per note; omitted, the relayer prices one input and refuses a
+     * multi-note relay whose real gas exceeds that fee.
+     */
+    inputCommitments?: Hash[];
 }
 
 /** Result of estimateReshieldAmount(). */
@@ -258,6 +265,13 @@ export interface PrepareReshieldQuoteParams<TTx = PreparedTransaction, TAddress 
      * must hold the leftover itself to fund the rescue deposit).
      */
     dustRescue?: DustRescueOptIn;
+    /**
+     * The input notes the swap will spend (the same ones later passed at relay time). Optional:
+     * when set, every relayer quote of this flow declares `inputs` = their count, so a
+     * multi-note proof is priced per note; omitted, the relayer prices one input and refuses a
+     * multi-note relay whose real gas exceeds that fee.
+     */
+    inputCommitments?: Hash[];
 }
 
 /** Result of prepareReshieldQuote(). */

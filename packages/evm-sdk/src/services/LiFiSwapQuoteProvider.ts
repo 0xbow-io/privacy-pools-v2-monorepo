@@ -1,6 +1,4 @@
-import type { QuoteRequestFromAmount, QuoteRequestToAmount, SDKClient } from "@lifi/sdk";
 import type { ContractCallsQuoteRequest, LiFiStep } from "@lifi/types";
-import { createClient, getContractCallsQuote, getQuote } from "@lifi/sdk";
 
 import type {
     Address,
@@ -35,8 +33,9 @@ import {
 /**
  * LiFi-backed implementation of {@link ISwapQuoteProvider}.
  *
- * Calls the LiFi API via `@lifi/sdk` to obtain swap quotes and extract
- * the transaction calldata needed for on-chain execution. The calldata
+ * Calls the LiFi REST API to obtain swap quotes and extract the transaction
+ * calldata needed for on-chain execution. Every request goes through the
+ * injected `fetch`, so a host can route LiFi traffic as it routes its own. The calldata
  * can then be passed to {@link PoolSessionWithdrawAndSwap.relayWithdrawAndSwap} for
  * relayer-mediated withdraw-and-swap operations.
  */
@@ -47,19 +46,24 @@ export class LiFiSwapQuoteProvider implements ISwapQuoteProvider, ISwapAndDeposi
     private readonly apiKey?: string;
     private readonly allowBridges?: string[];
     private readonly logger?: ILogger;
-    private readonly client: SDKClient;
+    private readonly fetchFn: typeof fetch;
 
     constructor(config: LiFiSwapQuoteProviderConfig, deps?: LiFiSwapQuoteProviderDependencies) {
-        this.integrator = config.integrator ?? DEFAULT_LIFI_INTEGRATOR;
+        // An empty integrator is unset: LiFi attributes nothing to an empty name.
+        this.integrator = config.integrator || DEFAULT_LIFI_INTEGRATOR;
         this.fee = config.fee;
         this.apiUrl = config.apiUrl ?? "https://li.quest/v1";
         this.apiKey = config.apiKey;
         this.allowBridges = config.allowBridges?.length ? [...config.allowBridges] : undefined;
         this.logger = deps?.logger;
-        this.client = createClient({
-            integrator: this.integrator,
-            ...(config.apiKey ? { apiKey: config.apiKey } : {}),
-        });
+        // Looked up per call when not injected, so a later stub of the global
+        // (as tests do) is honoured. An injected fetch is called as a plain
+        // function: calling it as `this.fetchFn(...)` would bind `this` to the
+        // provider, and a browser's own `window.fetch` then throws "Illegal invocation".
+        const injected = deps?.fetch;
+        this.fetchFn = injected
+            ? (input, init) => injected(input, init)
+            : (input, init) => fetch(input, init);
     }
 
     /**
@@ -84,7 +88,7 @@ export class LiFiSwapQuoteProvider implements ISwapQuoteProvider, ISwapAndDeposi
         try {
             // Reuse the same API key header the SDK client sends on quote calls, so
             // /status shares the authenticated rate limit instead of the anonymous one.
-            const response = await fetch(url.toString(), {
+            const response = await this.fetchFn(url.toString(), {
                 headers: this.apiKey ? { "x-lifi-api-key": this.apiKey } : {},
             });
             if (!response.ok) {
@@ -208,7 +212,7 @@ export class LiFiSwapQuoteProvider implements ISwapQuoteProvider, ISwapAndDeposi
         };
 
         try {
-            const step = await getContractCallsQuote(this.client, quoteRequest);
+            const step = await this.requestContractCallsQuote(quoteRequest);
             return await this.extractContractCallsResult(
                 step,
                 params.depositCalldata,
@@ -236,15 +240,11 @@ export class LiFiSwapQuoteProvider implements ISwapQuoteProvider, ISwapAndDeposi
         amountType: "from" | "to",
     ): Promise<LiFiStep> {
         if (amountType === "to") {
-            return getQuote(this.client, {
-                ...baseParams,
-                toAmount: amount,
-            } as QuoteRequestToAmount);
+            return this.requestLiFi(
+                `quote/toAmount?${toQueryString({ ...baseParams, toAmount: amount })}`,
+            );
         }
-        return getQuote(this.client, {
-            ...baseParams,
-            fromAmount: amount,
-        } as QuoteRequestFromAmount);
+        return this.requestLiFi(`quote?${toQueryString({ ...baseParams, fromAmount: amount })}`);
     }
 
     private async extractContractCallsResult(
@@ -386,7 +386,7 @@ export class LiFiSwapQuoteProvider implements ISwapQuoteProvider, ISwapAndDeposi
             toAmount?: string;
             fromAmount?: string;
         };
-        const reduced = await getContractCallsQuote(this.client, {
+        const reduced = await this.requestContractCallsQuote({
             ...base,
             contractCalls,
             fromAmount: (fromAmount - inputHeadroom).toString(),
@@ -509,4 +509,58 @@ export class LiFiSwapQuoteProvider implements ISwapQuoteProvider, ISwapAndDeposi
             amountUSD: data.amountUSD as string | undefined,
         };
     }
+
+    private requestContractCallsQuote(request: ContractCallsQuoteRequest): Promise<LiFiStep> {
+        return this.requestLiFi("quote/contractCalls", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(request),
+        });
+    }
+
+    /**
+     * One LiFi API request, sent as `@lifi/sdk` sends it: the integrator and
+     * API key headers, and one retry after 500 ms on an HTTP 500.
+     */
+    private async requestLiFi(
+        path: string,
+        init: RequestInit = {},
+        retries = 1,
+    ): Promise<LiFiStep> {
+        const response = await this.fetchFn(`${this.apiUrl}/${path}`, {
+            ...init,
+            headers: {
+                ...(init.headers as Record<string, string> | undefined),
+                ...(this.apiKey ? { "x-lifi-api-key": this.apiKey } : {}),
+                "x-lifi-integrator": this.integrator,
+            },
+        });
+        if (response.ok) return (await response.json()) as LiFiStep;
+        if (response.status === 500 && retries > 0) {
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            return this.requestLiFi(path, init, retries - 1);
+        }
+        let detail = response.statusText;
+        try {
+            const body = (await response.json()) as { message?: unknown };
+            if (body?.message !== undefined) detail = String(body.message);
+        } catch {
+            // No JSON body: the status text stands.
+        }
+        throw new Error(`LiFi API returned ${response.status}: ${detail}`);
+    }
+}
+
+/**
+ * `@lifi/sdk`'s query encoding: undefined and null are left out, and a list of
+ * primitives is one comma-joined value.
+ */
+function toQueryString(params: Record<string, unknown>): string {
+    return Object.entries(params)
+        .flatMap(([key, value]) => {
+            if (value === undefined || value === null) return [];
+            const text = Array.isArray(value) ? value.join(",") : String(value);
+            return [`${key}=${encodeURIComponent(text)}`];
+        })
+        .join("&");
 }

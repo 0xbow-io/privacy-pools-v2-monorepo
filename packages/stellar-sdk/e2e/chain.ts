@@ -14,13 +14,6 @@ export const stellarE2E = defineChainE2E({
     name: "stellar",
     enabled: STELLAR_E2E,
     unsupported: {
-        // PaymentRequestService/PaymentRequestStorageAdapter are, per their own doc comments,
-        // "concretely EVM-shaped by design... not yet genericized" — StellarPoolSessionFactory
-        // already bridges this with a documented `ownerAddress as unknown as Address` cast, which
-        // produces invalid Hex for a StrKey address the moment a real payment-request round-trips
-        // through validation. Confirmed live: PaymentRequestService.generate rejects Stellar's
-        // ownerAddress with "Must represent a valid hexadecimal integer value with 0x prefix".
-        paymentRequests: "PaymentRequestService is EVM-address-shaped, not yet generic over TAddress",
         // The yield suite needs the network's yield modules (deploy-yield.mts): one per underlying
         // kind it runs the ladder over. Local deploys both (XLM and the deployer-issued USDC);
         // testnet's only module is over XLM, and its USDC is issued by Blend's faucet, not us.

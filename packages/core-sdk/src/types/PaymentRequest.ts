@@ -1,7 +1,10 @@
+import type { ZodType } from "zod";
+
 import type {
     Address,
     Hash,
     Hex,
+    IAddressFieldConverter,
     ICryptoService,
     IHashService,
     IKeystoreManager,
@@ -45,15 +48,15 @@ export type PaymentRequestStatus = "OPEN" | "FULFILLED" | "ARCHIVED";
  * Intended for QR-code / link encoding. Does not contain `paymentPrivKey` —
  * the recipient persists that locally via {@link PaymentRequestRecord}.
  */
-export interface PaymentRequest {
+export interface PaymentRequest<TAddress = Address> {
     /** Recipient secret seed for tag derivation. Not used for encryption keys. */
     paymentId: Hex;
     /** N pre-computed `noteAddressHash` slots. Sender consumes one per recipient note created. No secrets. */
     noteAddressHashes: Hash[];
     /** Requested payment amount. Informational — not enforced on-chain. */
     amount: Hex;
-    /** Requested token (asset address). */
-    tokenId: Address;
+    /** Requested token (the chain's asset identifier, e.g. an EVM token address or a Stellar `C…` contract). */
+    tokenId: TAddress;
     /** On-chain `hint` topic: `Poseidon([paymentId])`. Recipient queries `eth_getLogs` filtered by this. */
     tag: Hex;
     /** Public half of the per-request ephemeral X25519 keypair. Sender encrypts noteData against this. */
@@ -81,7 +84,7 @@ export interface PaymentRequest {
  * with `toPublicPaymentRequest` before sharing. Persisted as
  * {@link StoredPaymentRequestRecord}, which omits the derivable private key.
  */
-export type PaymentRequestRecord = PaymentRequest & {
+export type PaymentRequestRecord<TAddress = Address> = PaymentRequest<TAddress> & {
     /**
      * N pre-computed `(noteAddressHash → noteSecret)` slots. Recipient-local only —
      * never shared (the public {@link PaymentRequest} carries `noteAddressHashes` alone).
@@ -97,8 +100,12 @@ export type PaymentRequestRecord = PaymentRequest & {
      * persisted shape — see {@link StoredPaymentRequestRecord}.
      */
     paymentPrivKey: Secret;
-    /** Recipient EVM address used to compute each `noteAddressHash`. Persisted so discovery can recompute commitments. */
-    recipientAddress: Address;
+    /**
+     * Recipient address (the chain's own address type) whose field conversion
+     * (`IAddressFieldConverter.toField`) is hashed into each `noteAddressHash`. Persisted so discovery
+     * can recompute commitments. Recipient-local: never part of the shareable {@link PaymentRequest}.
+     */
+    recipientAddress: TAddress;
     /** Current lifecycle state. Display-only; does NOT gate discovery. See {@link PaymentRequestStatus}. */
     status: PaymentRequestStatus;
     /** Unix-ms timestamp (hex) marking when the request was created. */
@@ -129,11 +136,14 @@ export type PaymentRequestRecord = PaymentRequest & {
  * recoverable secret at rest for no benefit. `PaymentRequestService` hydrates
  * back to {@link PaymentRequestRecord} on load.
  */
-export type StoredPaymentRequestRecord = Omit<PaymentRequestRecord, "paymentPrivKey">;
+export type StoredPaymentRequestRecord<TAddress = Address> = Omit<
+    PaymentRequestRecord<TAddress>,
+    "paymentPrivKey"
+>;
 
 /** Atomic state blob persisted by {@link IPaymentRequestStorageAdapter}. */
-export interface PaymentRequestServiceState {
-    requests: StoredPaymentRequestRecord[];
+export interface PaymentRequestServiceState<TAddress = Address> {
+    requests: StoredPaymentRequestRecord<TAddress>[];
 }
 
 /**
@@ -142,7 +152,10 @@ export interface PaymentRequestServiceState {
  * entries because `JSON.stringify(Map)` returns `{}`. On import the schema codec
  * accepts this shape and rebuilds the Map.
  */
-export type SerializedPaymentRequestRecord = Omit<StoredPaymentRequestRecord, "noteSecretsMap"> & {
+export type SerializedPaymentRequestRecord<TAddress = Address> = Omit<
+    StoredPaymentRequestRecord<TAddress>,
+    "noteSecretsMap"
+> & {
     noteSecretsMap: [Hash, Secret][];
 };
 
@@ -161,42 +174,54 @@ export interface PaymentRequestFulfillment {
 }
 
 /** Parameters for `generatePaymentRequest`. */
-export interface GeneratePaymentRequestParams {
+export interface GeneratePaymentRequestParams<TAddress = Address> {
     /** Requested payment amount (informational). */
     amount: Hex;
     /** Requested token. */
-    tokenId: Address;
+    tokenId: TAddress;
     /** Number of `(noteAddressHash, noteSecret)` slots to pre-generate. Default 5. */
     slots?: number;
 }
 
 /** Parameters for `prepareFulfillPaymentRequest` / `fulfillPaymentRequest`. */
-export interface FulfillPaymentRequestParams {
+export interface FulfillPaymentRequestParams<TAddress = Address> {
     /** The decoded payment request received from the recipient (e.g. via QR). */
-    paymentRequest: PaymentRequest;
+    paymentRequest: PaymentRequest<TAddress>;
     /** Sender input notes to spend. `inputCommitments.length` must be ≤ `paymentRequest.noteAddressHashes.length`. */
     inputCommitments: Hash[];
     /** Optional relayer address override; defaults handled by `prepareTransfer`. */
-    relayAddress?: Address;
+    relayAddress?: TAddress;
     /** Optional fee override; defaults handled by `prepareTransfer`. */
     feeAmount?: Hex;
     /** Optional processor override; defaults handled by `prepareTransfer`. */
-    processorAddress?: Address;
+    processorAddress?: TAddress;
 }
 
 /**
- * Configuration for PaymentRequestService construction.
+ * Configuration for PaymentRequestService construction, generic over the chain's address type
+ * `TAddress`.
  *
- * Stays concretely EVM-typed by design, not yet generic over `TAddress`: {@link
- * ICryptoService.derivePaymentRequestKeyPair} HKDF-salts on the raw address bytes
- * (`hexToBytes(ownerAddress.slice(2))` in `AbstractCryptoService`), which assumes an EVM hex
- * address — the same "EVM implementation of `ICryptoService`" boundary documented on
- * `CryptoService`. A non-hex `TAddress` (e.g. Stellar's StrKey) needs `ICryptoService` itself
- * widened first; genericizing this config alone would be cosmetic.
+ * The owner address never enters a hash or a key derivation raw: it goes through
+ * `addressFieldConverter.toField` first, exactly as deposits and transfers do, so the
+ * `noteAddressHash` slots a request publishes equal the ones discovery recomputes, and the
+ * HKDF salt of {@link ICryptoService.derivePaymentRequestKeyPair} is the same field value on
+ * every chain. EVM's conversion is the identity, so EVM output is unchanged.
  */
-export interface PaymentRequestServiceConfig {
-    /** The recipient's EVM address. Used as the `ownerAddress` in `Poseidon(ownerAddress, noteSecret)`. */
-    ownerAddress: Address;
+export interface PaymentRequestServiceConfig<TAddress = Address> {
+    /** The recipient's address. Its field conversion is the owner in `Poseidon(owner, noteSecret)`. */
+    ownerAddress: TAddress;
+    /**
+     * Converts `ownerAddress` into the field-sized `Hex` hashed into each slot and used as the
+     * payment-key HKDF salt. Optional only for EVM, whose conversion is the identity (the
+     * address itself); any other chain MUST pass its converter (e.g. `StellarAddressFieldConverter`).
+     */
+    addressFieldConverter?: IAddressFieldConverter<TAddress>;
+    /**
+     * Validates `tokenId`/`recipientAddress` on generate, load and import. Defaults to the EVM
+     * `AddressSchema`; any other chain MUST pass its own (e.g. `StellarAddressSchema`), or its
+     * persisted requests fail validation on reload and break account import.
+     */
+    addressSchema?: ZodType<TAddress>;
     /** Crypto service for secret generation and HKDF-derived payment-request keys. */
     cryptoService: ICryptoService;
     /** Hash service for Poseidon `tag = Poseidon([paymentId])`. */
@@ -206,7 +231,7 @@ export interface PaymentRequestServiceConfig {
     /** Keystore manager — supplies the viewing private key used to rehydrate `paymentPrivKey`. */
     keystoreManager: IKeystoreManager;
     /** Adapter responsible for persisting the request store. */
-    storageAdapter: IPaymentRequestStorageAdapter;
+    storageAdapter: IPaymentRequestStorageAdapter<TAddress>;
     /**
      * Lifetime, in milliseconds, stamped onto each request at generation as
      * `expiresAt = createdAt + requestExpiryMs`. Bounds the scan set by time so it can never

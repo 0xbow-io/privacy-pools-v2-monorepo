@@ -6,6 +6,7 @@ import type { Hex } from "../internal.js";
 // initialized (these `.max(...)` calls run at module-load time). The constant
 // file has zero imports, so a direct import is safe and load-order-independent.
 import { MAX_BATCH } from "../constant/BatchWithdraw.js";
+import { MAX_INPUTS, MAX_OUTPUTS, MIN_INPUTS, MIN_OUTPUTS } from "../constant/ProofService.js";
 import { AddressSchema, HexSchema as HexIntegerSchema } from "./common.js";
 import { NoteDataSchema } from "./ContractInteractor.js";
 import { ProofResultSchema } from "./ProofService.js";
@@ -148,6 +149,13 @@ export function makeRelayerAddressSchemas<TAddress>(addressSchema: z.ZodType<TAd
     const transferQuoteParamsSchema = z.object({
         asset: addressSchema,
         commit: z.boolean(),
+        // Number of input notes the proof will spend. The relayer prices ~250k gas per input
+        // beyond the first; omitted = 1 (relayers predating it ignore the field). A relay whose
+        // proof spends more inputs than quoted is refused by the relayer's fee check.
+        inputs: z.number().int().min(MIN_INPUTS).max(MAX_INPUTS).optional(),
+        // Number of output notes the proof will create (change + recipient). Priced per output
+        // beyond the base shape; omitted = one more per extra input. Not part of swap quotes.
+        outputs: z.number().int().min(MIN_OUTPUTS).max(MAX_OUTPUTS).optional(),
     });
 
     const withdrawalQuoteParamsSchema = transferQuoteParamsSchema.extend({
@@ -178,6 +186,7 @@ export function makeRelayerAddressSchemas<TAddress>(addressSchema: z.ZodType<TAd
     });
 
     const swapQuoteParamsSchema = transferQuoteParamsSchema
+        .omit({ outputs: true })
         .extend({
             recipient: addressSchema,
             fallbackAddress: addressSchema.optional(),
@@ -197,6 +206,10 @@ export function makeRelayerAddressSchemas<TAddress>(addressSchema: z.ZodType<TAd
             // RC-10: opt-in dust rescue, encoded into the relayer's signed routing at quote
             // time. Only valid when recipient is the zero address — see the refinement below.
             dustRescue: relaySwapDustRescueSchema.optional(),
+            // Same-chain reshield: the pool deposit the route runs inside its aggregator call, so
+            // the relayer prices that gas. Sent on the preliminary AND committed quote; relayers
+            // predating it ignore the field.
+            deposit: z.enum(["pool", "yield"]).optional(),
         })
         .superRefine((params, ctx) => {
             // Committed quotes make the relayer encode (and sign) the RelaySwaps routing

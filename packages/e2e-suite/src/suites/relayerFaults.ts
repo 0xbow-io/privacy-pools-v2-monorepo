@@ -56,8 +56,12 @@ export function relayerFaultsSuite(chain: ChainE2E): void {
         // holds. Same headroom as the withdraw suite's relayed rung.
         const amount = () => BigInt(noteValue()) - driver.assets.native.unit * 2n;
 
-        /** Fast, no-retry client so a dead relayer fails in ~a second instead of a minute. */
-        const fastClient = () => new HTTPClient({ retryAttempts: 0, timeout: 1_500 });
+        /**
+         * Fast, no-retry client so a dead relayer fails in seconds instead of a minute. The timeout still
+         * has to cover one real relay (the "relayer behaves" rung), which a Stellar relayer answers only
+         * after its transaction confirms — 1.5 s was too tight for that locally.
+         */
+        const fastClient = () => new HTTPClient({ retryAttempts: 0, timeout: 5_000 });
 
         /** A withdrawal quote requested THROUGH the proxy, so rewrite faults apply to it. */
         const quote = () =>
@@ -214,20 +218,36 @@ export function relayerFaultsSuite(chain: ChainE2E): void {
                 expect(await noteStatus()).toBe(NoteStatus.ACTIVE);
             });
 
-            it("not mark the note SPENT when the relayer answers with the hash of an unrelated transaction", async () => {
-                // A relayer that lies about having submitted: the reply is a real, successful transaction that
-                // never touched the pool. The SDK checks the receipt for the note's nullifier and, finding
-                // none, persists nothing — the note stays spendable and discovery is the backstop.
-                const unrelated = await driver.sendUnrelatedTransaction(alice);
-                proxy.addFault({ match: WITHDRAW_RELAY, action: { kind: "respond", body: { txHash: unrelated } } });
-                const before = await destBalance();
+            // A relayer that lies about having submitted: the reply is a real, successful transaction that
+            // never touched the pool. Either way the note must stay spendable and nothing must be delivered.
+            if (chain.unsupportedReason("privateRelayConfirmation") === undefined) {
+                it("fail the relay without marking the note SPENT when the relayer answers with the hash of an unrelated transaction", async () => {
+                    // The session confirms from the pool's events, never from the reported hash: no event ever
+                    // spends the note's nullifier, so the wait gives up instead of reporting success.
+                    const unrelated = await driver.sendUnrelatedTransaction(alice);
+                    proxy.addFault({ match: WITHDRAW_RELAY, action: { kind: "respond", body: { txHash: unrelated } } });
+                    const before = await destBalance();
 
-                const receipt = await relay(await quote());
+                    await expect(relay(await quote())).rejects.toThrow();
 
-                expect(receipt.status).toBe(true);
-                expect(await noteStatus()).toBe(NoteStatus.ACTIVE);
-                expect((await destBalance()) - before).toBe(0n);
-            });
+                    expect(await noteStatus()).toBe(NoteStatus.ACTIVE);
+                    expect((await destBalance()) - before).toBe(0n);
+                });
+            } else {
+                it("not mark the note SPENT when the relayer answers with the hash of an unrelated transaction", async () => {
+                    // The session waits on the reported hash and gets a successful receipt, then checks it for
+                    // the note's nullifier and, finding none, persists nothing — discovery is the backstop.
+                    const unrelated = await driver.sendUnrelatedTransaction(alice);
+                    proxy.addFault({ match: WITHDRAW_RELAY, action: { kind: "respond", body: { txHash: unrelated } } });
+                    const before = await destBalance();
+
+                    const receipt = await relay(await quote());
+
+                    expect(receipt.status).toBe(true);
+                    expect(await noteStatus()).toBe(NoteStatus.ACTIVE);
+                    expect((await destBalance()) - before).toBe(0n);
+                });
+            }
 
             it("spend the very same note once the relayer behaves", async () => {
                 const before = await destBalance();

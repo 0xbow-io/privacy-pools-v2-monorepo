@@ -1,5 +1,5 @@
 import { BadRequestException, DynamicModule, Module, Scope } from "@nestjs/common";
-import { REQUEST, ModuleRef, ContextIdFactory } from "@nestjs/core";
+import { REQUEST, ModuleRef, ContextIdFactory, DiscoveryModule } from "@nestjs/core";
 import type { Request } from "express";
 import { ChainType } from "../config/enums";
 import { RELAY_SERVICE, type IRelayService } from "./relay.interface";
@@ -11,6 +11,7 @@ import { EvmContractService } from "../sdk/evm.contract.service";
 import { DustRescueOrchestratorService } from "./evm/dust-rescue-orchestrator.service";
 import { DustRescuePricingService } from "./evm/dust-rescue-pricing.service";
 import { DustRescueForwardingService } from "./evm/dust-rescue-forwarding.service";
+import { EvmQuoteService } from "../quote/evm/evm.quote.service";
 
 @Module({})
 // eslint-disable-next-line @typescript-eslint/no-extraneous-class
@@ -18,9 +19,14 @@ export class RelayModule {
     static forRoot(): DynamicModule {
         return {
             module: RelayModule,
+            // EvmRelayService prices the committed fee in native wei at relay time through
+            // EvmQuoteService.quoteInNativeToken (pre-broadcast fee check); its rate-provider
+            // lookup goes through DiscoveryService, which sees the providers QuoteModule registers.
+            imports: [DiscoveryModule],
             controllers: [RelayController],
             providers: [
                 EvmContractService,
+                EvmQuoteService,
                 EvmRelayService,
                 StarknetRelayService,
                 StellarRelayService,

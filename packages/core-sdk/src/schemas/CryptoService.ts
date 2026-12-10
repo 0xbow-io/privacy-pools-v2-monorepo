@@ -107,3 +107,15 @@ export const StellarPublicKeySchema = HexSchema.transform((val) => {
         });
     }
 });
+
+/**
+ * The owner input of `ICryptoService.derivePaymentRequestKeyPair`: the owner address after
+ * `IAddressFieldConverter.toField`. Either a 20-byte EVM address (EVM's conversion is the
+ * identity) or a 32-byte, zero-padded field element (a chain whose address is not a field value,
+ * e.g. Stellar's `keccak256(strkey) % BN254`). Both widths are exact, so a truncated or
+ * odd-length value is still rejected rather than silently used as an HKDF salt.
+ */
+export const OwnerAddressFieldSchema = HexSchema.refine(
+    (val) => val.length === 42 || val.length === 66,
+    { message: "Must be a 20-byte address or a 32-byte field element" },
+);

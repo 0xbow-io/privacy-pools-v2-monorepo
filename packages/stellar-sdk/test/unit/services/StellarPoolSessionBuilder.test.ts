@@ -1,58 +1,34 @@
-import { bytesToHex, hexToBytes, randomBytes } from "@noble/ciphers/utils.js";
-import { x25519 } from "@noble/curves/ed25519.js";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
-import { describe, expect, it } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
 
-import type { Hex, ProtocolKeys, PublicKey, Secret } from "../../../src/internal.js";
-import { InvalidBuilderConfig, StellarPoolSessionBuilder } from "../../../src/internal.js";
+import type {
+    Hex,
+    IStellarRPCInteractor,
+} from "../../../src/internal.js";
+import {
+    FileStorageService,
+    InvalidBuilderConfig,
+    NoteStatus,
+    StellarPoolSessionBuilder,
+} from "../../../src/internal.js";
 import { cidFor } from "../helpers/ipfsContent.js";
+import {
+    KEYSTORE_CONTRACT_ID,
+    minimalBuilderConfig,
+    POOL_CONTRACT_ID,
+} from "../helpers/stellarBuilderConfig.js";
 
 const DEPOSIT_WASM_CID = cidFor(new Uint8Array([0xa1]));
 const DEPOSIT_PKEY_CID = cidFor(new Uint8Array([0xa2]));
 const DEPOSIT_VKEY_CID = cidFor(new Uint8Array([0xa3]));
 
-function randomSecret(): Secret {
-    return ("0x" + bytesToHex(randomBytes(32))) as Secret;
-}
-
-// Stellar's viewing key is X25519 (same curve as EVM) — see StellarPublicKeySchema's doc
-// comment for why the earlier secp256k1 choice was reverted.
-function derivePublicKey(privateKey: Secret): PublicKey {
-    const bytes = hexToBytes(privateKey.slice(2));
-    const pubBytes = x25519.getPublicKey(bytes);
-    return ("0x" + bytesToHex(pubBytes)) as PublicKey;
-}
-
-function validKeys(): ProtocolKeys {
-    const viewingPrivateKey = randomSecret();
-    return {
-        privateNullifyingKey: randomSecret(),
-        privateRevocableKey: randomSecret(),
-        viewingPrivateKey,
-        viewingPublicKey: derivePublicKey(viewingPrivateKey),
-        revocableKeyIndex: "0x0" as Hex,
-    };
-}
-
 const OWNER = Keypair.random().publicKey();
-const POOL_CONTRACT_ID = StrKey.encodeContract(Buffer.alloc(32, 1));
-const KEYSTORE_CONTRACT_ID = StrKey.encodeContract(Buffer.alloc(32, 2));
-const ASP_REGISTRY_CONTRACT_ID = StrKey.encodeContract(Buffer.alloc(32, 3));
 
 function minimalConfig(overrides: Partial<Parameters<typeof StellarPoolSessionBuilder.create>[0]> = {}) {
-    return {
-        chainId: 1,
-        ownerAddress: OWNER,
-        rpcUrl: "https://soroban-testnet.example.com",
-        networkPassphrase: "Test SDF Network ; September 2015",
-        poolContractId: POOL_CONTRACT_ID,
-        keystoreContractId: KEYSTORE_CONTRACT_ID,
-        aspRegistryContractId: ASP_REGISTRY_CONTRACT_ID,
-        protocolKeys: validKeys(),
-        ipfsGatewayUrl: "https://ipfs.example.com",
-        circuitArtifactsDir: "/tmp/circuits",
-        ...overrides,
-    };
+    return { ...minimalBuilderConfig(OWNER), ...overrides };
 }
 
 describe("StellarPoolSessionBuilder", () => {
@@ -145,6 +121,62 @@ describe("StellarPoolSessionBuilder", () => {
             );
 
             expect(session).toBeDefined();
+        });
+
+        it("reload persisted Stellar notes (strkey owner/token) without failing schema validation", async () => {
+            const dirPath = mkdtempSync(join(tmpdir(), "stellar-note-storage-"));
+            const storage = new FileStorageService({ dirPath, filename: "notes" });
+            // NoteStorageAdapter's key layout (`STORAGE_KEYS` is not on core-sdk's public surface).
+            const key = `v1:note-manager-state:1:${OWNER.toLowerCase()}`;
+            await storage.set(key, {
+                notes: [
+                    {
+                        noteAddressHash: `0x${"11".repeat(32)}`,
+                        commitment: "0x2",
+                        value: "0x64",
+                        tokenId: StrKey.encodeContract(Buffer.alloc(32, 9)),
+                        label: "0x3",
+                        status: NoteStatus.ACTIVE,
+                        ownerAddress: OWNER,
+                        noteSecret: "0x4",
+                        isOwned: true,
+                        createdAtBlock: "0x5",
+                        spentAtBlock: null,
+                        txHash: "0x6",
+                    },
+                ],
+                syncCursor: "0x5",
+            });
+
+            // Before the fix the builder's NoteStorageAdapter validated with the EVM address
+            // schema, so `loadFromStorage()` threw InvalidStorageStateError here.
+            const session = await StellarPoolSessionBuilder.create(
+                minimalConfig({ persistentStorage: { type: "file", dirPath, filename: "notes" } }),
+            );
+
+            expect(session).toBeDefined();
+        });
+
+        it("route contract event scans through an injected rpcInteractor", async () => {
+            const getEvents = vi.fn().mockResolvedValue({ events: [], latestLedger: "0x10" as Hex });
+            const rpcInteractor = {
+                getLatestLedger: vi.fn().mockResolvedValue("0x10" as Hex),
+                getAccount: vi.fn(),
+                simulateRead: vi.fn(),
+                buildTransaction: vi.fn(),
+                submitTransaction: vi.fn(),
+                waitForTransactionReceipt: vi.fn(),
+                getEvents,
+            } as unknown as IStellarRPCInteractor;
+
+            await StellarPoolSessionBuilder.create(minimalConfig({ rpcInteractor }));
+
+            // The builder fires keystore + state-tree leaf warm-ups at construction; both must hit
+            // the injected interactor (e.g. an indexer-backed one), not a fresh SorobanRPCInteractor.
+            await vi.waitFor(() => {
+                const contractIds = getEvents.mock.calls.map(([p]) => p.contractId);
+                expect(contractIds).toEqual(expect.arrayContaining([KEYSTORE_CONTRACT_ID, POOL_CONTRACT_ID]));
+            });
         });
     });
 });

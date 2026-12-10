@@ -9,6 +9,7 @@ import { keystoreSuite } from "./keystore.js";
 import { paymentRequestsSuite } from "./paymentRequests.js";
 import { ragequitSuite } from "./ragequit.js";
 import { relayerFaultsSuite } from "./relayerFaults.js";
+import { relayPrivacySuite } from "./relayPrivacy.js";
 import { transferSuite } from "./transfer.js";
 import { withdrawSuite } from "./withdraw.js";
 import { yieldSuite } from "./yield.js";
@@ -24,6 +25,7 @@ export * from "./keystore.js";
 export * from "./paymentRequests.js";
 export * from "./ragequit.js";
 export * from "./relayerFaults.js";
+export * from "./relayPrivacy.js";
 export * from "./transfer.js";
 export * from "./withdraw.js";
 
@@ -41,6 +43,7 @@ export const suites: Record<SuiteName, (chain: ChainE2E) => void> = {
     paymentRequests: paymentRequestsSuite,
     ragequit: ragequitSuite,
     relayerFaults: relayerFaultsSuite,
+    relayPrivacy: relayPrivacySuite,
     transfer: transferSuite,
     withdraw: withdrawSuite,
     yield: yieldSuite,

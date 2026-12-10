@@ -241,6 +241,7 @@ export class PoolSessionFactory {
                       core: transactCore,
                       relayerInteractor: config.relayerInteractor,
                       rpcInteractor: config.rpcInteractor,
+                      relayedTxConfirmer: config.relayedTxConfirmer,
                       cryptoService: genericCryptoService,
                       noteComputationService: config.noteComputationService,
                       keystoreInteractor: config.keystoreInteractor,
@@ -268,6 +269,7 @@ export class PoolSessionFactory {
                       payoutRoutingCodec,
                       addressSchema,
                       emptyAddress,
+                      relayedTxConfirmer: config.relayedTxConfirmer,
                   },
                   { logger },
               )
@@ -290,6 +292,7 @@ export class PoolSessionFactory {
                       noteManager: config.noteManager,
                       relayerInteractor: config.relayerInteractor,
                       rpcInteractor: config.rpcInteractor,
+                      relayedTxConfirmer: config.relayedTxConfirmer,
                   },
                   { logger },
               )

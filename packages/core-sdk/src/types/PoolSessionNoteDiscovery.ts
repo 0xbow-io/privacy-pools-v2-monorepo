@@ -96,7 +96,7 @@ export interface PoolSessionNoteDiscoveryConfig<
      * alongside catch-all when no contacts are provided, and marks fulfilled requests
      * after persisting matching notes.
      */
-    paymentRequestService: IPaymentRequestService;
+    paymentRequestService: IPaymentRequestService<TAddress>;
 }
 
 /** Dependencies for PoolSessionNoteDiscovery construction. */

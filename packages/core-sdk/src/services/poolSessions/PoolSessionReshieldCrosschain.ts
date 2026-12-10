@@ -379,6 +379,8 @@ export class PoolSessionReshieldCrosschain<
             minOutputAmount: "0",
             dustRecipient: effectiveDustRecipient,
             commit: false,
+            // Same count on every quote of the flow (committed fee ≤ preliminary + buffer).
+            inputs: params.inputCommitments?.length,
         });
 
         this.assertFeeWithinBounds(prelimQuote.feeAmount, amount, inputConfig.maxRelayFee);
@@ -513,6 +515,8 @@ export class PoolSessionReshieldCrosschain<
                     minOutputAmount: "0",
                     dustRecipient: effectiveDustRecipient,
                     commit: false,
+                    // Same count on every quote of the flow (committed fee ≤ preliminary + buffer).
+                    inputs: params.inputCommitments?.length,
                     swapValue: b2.swapValue.toString(),
                     gasSwapMaxInput: b2.gasSwapMaxInput.toString(),
                     gasSwapCalldata: b2.gasSwapCalldata,
@@ -849,6 +853,8 @@ export class PoolSessionReshieldCrosschain<
             minOutputAmount: "0",
             dustRecipient: effectiveDustRecipient,
             commit: false,
+            // Same count on every quote of the flow (committed fee ≤ preliminary + buffer).
+            inputs: params.inputCommitments?.length,
         });
         this.assertFeeWithinBounds(prelimQuote.feeAmount, amount, inputConfig.maxRelayFee);
 
@@ -1026,6 +1032,8 @@ export class PoolSessionReshieldCrosschain<
                     minOutputAmount: "0",
                     dustRecipient: effectiveDustRecipient,
                     commit: false,
+                    // Same count on every quote of the flow (committed fee ≤ preliminary + buffer).
+                    inputs: params.inputCommitments?.length,
                     swapValue: b2.swapValue.toString(),
                     gasSwapMaxInput: b2.gasSwapMaxInput.toString(),
                     gasSwapCalldata: b2.gasSwapCalldata,
@@ -1143,6 +1151,8 @@ export class PoolSessionReshieldCrosschain<
             approvalAddress: contractCallsQuote.approvalAddress,
             dustRecipient: effectiveDustRecipient,
             commit: true,
+            // Same count on every quote of the flow (committed fee ≤ preliminary + buffer).
+            inputs: params.inputCommitments?.length,
             // RC-10: bind the dustRescue opt-in into the commitment the relayer signs.
             ...(dustRescue
                 ? {

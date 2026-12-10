@@ -10,8 +10,6 @@ import { expand, extract, hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 
 import {
-    Address,
-    AddressSchema,
     APP_DERIVATION_INFO,
     AUTH0_REVOCABLE_PREFIX,
     CiphertextSchema,
@@ -27,6 +25,7 @@ import {
     KEY_BYTES,
     KeyPair,
     NULLIFYING_INFO,
+    OwnerAddressFieldSchema,
     PAYMENT_REQUEST_KEY_INFO,
     PROTOCOL_SALT,
     reduceToBN254Scalar,
@@ -110,11 +109,11 @@ export abstract class AbstractCryptoService<TDeriveConfig = DeriveFromSignatureC
     /**
      * @inheritdoc ICryptoService.derivePaymentRequestKeyPair
      * @throws {InvalidPrivateKey} When viewing private key format is invalid.
-     * @throws {InvalidAddress} When owner address format is invalid.
+     * @throws {InvalidAddress} When the owner address field is not a 20-byte address or a 32-byte field element.
      */
     derivePaymentRequestKeyPair(
         viewingPrivateKey: Secret,
-        ownerAddress: Address,
+        ownerAddressField: Hex,
         paymentId: Hex,
     ): KeyPair {
         const validatedPriv = ViewingPrivateKeySchema.safeParse(viewingPrivateKey);
@@ -123,7 +122,7 @@ export abstract class AbstractCryptoService<TDeriveConfig = DeriveFromSignatureC
                 `Invalid Viewing Private Key: ${validatedPriv.error.issues[0].message}`,
             );
         }
-        const validatedOwner = AddressSchema.safeParse(ownerAddress);
+        const validatedOwner = OwnerAddressFieldSchema.safeParse(ownerAddressField);
         if (!validatedOwner.success) {
             throw new InvalidAddress(
                 `Invalid Owner Address: ${validatedOwner.error.issues[0].message}`,
@@ -131,7 +130,9 @@ export abstract class AbstractCryptoService<TDeriveConfig = DeriveFromSignatureC
         }
 
         const ikm = hexToBytes(viewingPrivateKey.slice(2));
-        const salt = hexToBytes(ownerAddress.slice(2));
+        // EVM: the 20 address bytes (its field conversion is the identity). Stellar: the 32-byte
+        // field element of the StrKey. Never the raw chain address, which may not be hex.
+        const salt = hexToBytes(ownerAddressField.slice(2));
         const info = utf8ToBytes(`${PAYMENT_REQUEST_KEY_INFO}${paymentId}`);
         const raw = hkdf(sha256, ikm, salt, info, KEY_BYTES);
 

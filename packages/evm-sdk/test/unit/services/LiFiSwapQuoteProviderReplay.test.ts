@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { getContractCallsQuote, getQuote } from "@lifi/sdk";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import type {
     Address,
@@ -13,15 +12,12 @@ import {
     LiFiSwapQuoteProvider,
     NATIVE_ASSET_ADDRESS,
 } from "../../../src/internal.js";
+import { lifiApi } from "../helpers/lifiApi.js";
 
-// Replace the LiFi SDK network layer so getSwapQuote / getSwapAndDepositQuote
-// replay recorded real responses instead of hitting the API. `createClient` runs
-// in the provider constructor. (vi.mock is hoisted above the imports above.)
-vi.mock("@lifi/sdk", () => ({
-    createClient: vi.fn(() => ({})),
-    getQuote: vi.fn(),
-    getContractCallsQuote: vi.fn(),
-}));
+// Stand in for the LiFi API behind the provider's injected fetch, so
+// getSwapQuote / getSwapAndDepositQuote replay recorded real responses instead
+// of hitting the API.
+const api = lifiApi();
 
 // --- Fixture loading ---
 //
@@ -71,9 +67,12 @@ describe("LiFiSwapQuoteProvider.getSwapQuote (fixture replay)", () => {
     let provider: LiFiSwapQuoteProvider;
 
     beforeEach(() => {
-        vi.mocked(getQuote).mockReset();
-        vi.mocked(getContractCallsQuote).mockReset();
-        provider = new LiFiSwapQuoteProvider({ apiUrl: "https://li.quest/v1" });
+        api.quote.mockReset();
+        api.contractCalls.mockReset();
+        provider = new LiFiSwapQuoteProvider(
+            { apiUrl: "https://li.quest/v1" },
+            { fetch: api.fetch },
+        );
     });
 
     function swapRequest(overrides?: Partial<SwapQuoteRequest>): SwapQuoteRequest {
@@ -90,7 +89,7 @@ describe("LiFiSwapQuoteProvider.getSwapQuote (fixture replay)", () => {
     }
 
     it("parse a recorded swap response into the SDK quote shape", async () => {
-        vi.mocked(getQuote).mockResolvedValue(SWAP_FIXTURE as never);
+        api.quote.mockResolvedValue(SWAP_FIXTURE as never);
 
         const result = await provider.getSwapQuote(swapRequest());
 
@@ -108,7 +107,7 @@ describe("LiFiSwapQuoteProvider.getSwapQuote (fixture replay)", () => {
     });
 
     it("echo the from/to tokens and chains LiFi actually routed", async () => {
-        vi.mocked(getQuote).mockResolvedValue(SWAP_FIXTURE as never);
+        api.quote.mockResolvedValue(SWAP_FIXTURE as never);
 
         const result = await provider.getSwapQuote(swapRequest());
 
@@ -131,7 +130,7 @@ describe("LiFiSwapQuoteProvider.getSwapQuote (fixture replay)", () => {
                 toToken: { ...SWAP_FIXTURE.action.toToken, address: EMPTY_ADDRESS },
             },
         };
-        vi.mocked(getQuote).mockResolvedValue(nativeEcho as never);
+        api.quote.mockResolvedValue(nativeEcho as never);
 
         const result = await provider.getSwapQuote(swapRequest({ toToken: NATIVE_ASSET_ADDRESS }));
 
@@ -145,7 +144,7 @@ describe("LiFiSwapQuoteProvider.getSwapQuote (fixture replay)", () => {
         // which is exactly what the session-level SwapQuoteMismatch check compares.
         // (SwapQuoteMismatch itself is asserted at the session boundary in
         //  PoolSessionReshield.test.ts / PoolSessionWithdrawAndSwap.test.ts.)
-        vi.mocked(getQuote).mockResolvedValue(SWAP_FIXTURE as never);
+        api.quote.mockResolvedValue(SWAP_FIXTURE as never);
         const requestedToToken = "0x1111111111111111111111111111111111111111" as Address;
 
         const result = await provider.getSwapQuote(swapRequest({ toToken: requestedToToken }));
@@ -156,7 +155,7 @@ describe("LiFiSwapQuoteProvider.getSwapQuote (fixture replay)", () => {
 
     it("throw when the recorded response carries no transaction data", async () => {
         const noTxData = { ...SWAP_FIXTURE, transactionRequest: undefined };
-        vi.mocked(getQuote).mockResolvedValue(noTxData as never);
+        api.quote.mockResolvedValue(noTxData as never);
 
         await expect(provider.getSwapQuote(swapRequest())).rejects.toThrow(
             "did not return transaction data",
@@ -168,9 +167,12 @@ describe("LiFiSwapQuoteProvider.getSwapAndDepositQuote (fixture replay)", () => 
     let provider: LiFiSwapQuoteProvider;
 
     beforeEach(() => {
-        vi.mocked(getQuote).mockReset();
-        vi.mocked(getContractCallsQuote).mockReset();
-        provider = new LiFiSwapQuoteProvider({ apiUrl: "https://li.quest/v1" });
+        api.quote.mockReset();
+        api.contractCalls.mockReset();
+        provider = new LiFiSwapQuoteProvider(
+            { apiUrl: "https://li.quest/v1" },
+            { fetch: api.fetch },
+        );
     });
 
     function depositRequest(): SwapAndDepositQuoteRequest {
@@ -187,7 +189,7 @@ describe("LiFiSwapQuoteProvider.getSwapAndDepositQuote (fixture replay)", () => 
     }
 
     it("parse a recorded contract-calls response into the SDK quote shape", async () => {
-        vi.mocked(getContractCallsQuote).mockResolvedValue(SWAP_AND_DEPOSIT_FIXTURE as never);
+        api.contractCalls.mockResolvedValue(SWAP_AND_DEPOSIT_FIXTURE as never);
 
         const result = await provider.getSwapAndDepositQuote(depositRequest());
 
@@ -227,7 +229,7 @@ describe("LiFiSwapQuoteProvider.getSwapAndDepositQuote (fixture replay)", () => 
                 },
             ],
         };
-        vi.mocked(getContractCallsQuote).mockResolvedValue(withSteps as never);
+        api.contractCalls.mockResolvedValue(withSteps as never);
 
         const result = await provider.getSwapAndDepositQuote(depositRequest());
 
@@ -236,7 +238,7 @@ describe("LiFiSwapQuoteProvider.getSwapAndDepositQuote (fixture replay)", () => 
     });
 
     it("leave destinationCallAmount unset when the response carries no custom step", async () => {
-        vi.mocked(getContractCallsQuote).mockResolvedValue({
+        api.contractCalls.mockResolvedValue({
             ...SWAP_AND_DEPOSIT_FIXTURE,
             includedSteps: [],
         } as never);
@@ -247,7 +249,7 @@ describe("LiFiSwapQuoteProvider.getSwapAndDepositQuote (fixture replay)", () => 
     });
 
     it("echo the from/to tokens and chains LiFi actually routed", async () => {
-        vi.mocked(getContractCallsQuote).mockResolvedValue(SWAP_AND_DEPOSIT_FIXTURE as never);
+        api.contractCalls.mockResolvedValue(SWAP_AND_DEPOSIT_FIXTURE as never);
 
         const result = await provider.getSwapAndDepositQuote(depositRequest());
 
@@ -263,11 +265,17 @@ describe("LiFiSwapQuoteProvider.getSwapAndDepositQuote (fixture replay)", () => 
             ...SWAP_AND_DEPOSIT_FIXTURE,
             action: {
                 ...SWAP_AND_DEPOSIT_FIXTURE.action,
-                fromToken: { ...SWAP_AND_DEPOSIT_FIXTURE.action.fromToken, address: EMPTY_ADDRESS },
-                toToken: { ...SWAP_AND_DEPOSIT_FIXTURE.action.toToken, address: EMPTY_ADDRESS },
+                fromToken: {
+                    ...SWAP_AND_DEPOSIT_FIXTURE.action.fromToken,
+                    address: EMPTY_ADDRESS,
+                },
+                toToken: {
+                    ...SWAP_AND_DEPOSIT_FIXTURE.action.toToken,
+                    address: EMPTY_ADDRESS,
+                },
             },
         };
-        vi.mocked(getContractCallsQuote).mockResolvedValue(nativeEcho as never);
+        api.contractCalls.mockResolvedValue(nativeEcho as never);
 
         const result = await provider.getSwapAndDepositQuote(depositRequest());
 
@@ -276,8 +284,11 @@ describe("LiFiSwapQuoteProvider.getSwapAndDepositQuote (fixture replay)", () => 
     });
 
     it("throw when the recorded contract-calls response carries no transaction data", async () => {
-        const noTxData = { ...SWAP_AND_DEPOSIT_FIXTURE, transactionRequest: undefined };
-        vi.mocked(getContractCallsQuote).mockResolvedValue(noTxData as never);
+        const noTxData = {
+            ...SWAP_AND_DEPOSIT_FIXTURE,
+            transactionRequest: undefined,
+        };
+        api.contractCalls.mockResolvedValue(noTxData as never);
 
         await expect(provider.getSwapAndDepositQuote(depositRequest())).rejects.toThrow(
             "did not return transaction data",

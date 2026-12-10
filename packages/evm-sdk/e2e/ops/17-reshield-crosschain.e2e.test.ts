@@ -159,14 +159,18 @@ describe.skipIf(!EVM_E2E)("cross-chain reshield", () => {
         it("refuse a plain native-coin destination deposit with NativeDestinationDepositUnsupported", async () => {
             // The aggregator sends its own guaranteed delivery as msg.value while Entrypoint.deposit{value}
             // needs msg.value == note + fee exactly, so the bridged coin would land at the fallback address.
+            const noteValue = 1_000_000_000_000_000n;
             await expect(
                 session.prepareReshieldCrosschainQuote(
                     quoteParams({
                         outputToken: NATIVE_ASSET,
                         depositResult: await destSession.prepareDeposit({
                             tokenId: NATIVE_ASSET,
-                            value: bigintToHex(1_000_000_000_000_000n),
+                            value: bigintToHex(noteValue),
                         }),
+                        // Native ETH's vetting fee is 0 here, so the cost is the note value. The ERC-20
+                        // estimate's cost would be refused first, as a stale estimate.
+                        totalDepositCost: noteValue.toString(),
                     }),
                 ),
             ).rejects.toThrow(NativeDestinationDepositUnsupported);

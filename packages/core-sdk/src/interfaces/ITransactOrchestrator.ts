@@ -2,6 +2,7 @@ import type {
     Address,
     EVMProof,
     Hash,
+    Hex,
     Note,
     PendingNote,
     PreparedTransaction,
@@ -53,6 +54,19 @@ export interface ITransactOrchestrator<
      * before proof generation even starts.
      */
     warmMerkleCaches(): Promise<void>;
+
+    /**
+     * Number of output notes `prepareTransact` will create for these inputs, without proving:
+     * one change note per distinct input label (always, even zero-value), plus — for a transfer
+     * (`withRecipient`) — one recipient note per label needed, in label order, to cover `amount`.
+     * The fee only changes note values, never the count, so this is exact before quoting. Sent
+     * to relayers as the quote's `outputs` (they price gas per output note).
+     *
+     * @param inputCommitments - The notes the transact will spend.
+     * @param amount - The amount sent to the recipient (fee excluded).
+     * @param withRecipient - True for a shielded transfer (recipient notes), false for a withdrawal.
+     */
+    previewOutputCount(inputCommitments: Hash[], amount: Hex, withRecipient: boolean): number;
 
     /**
      * Marks input notes SPENT, adds the new output notes, and flushes the result to storage.

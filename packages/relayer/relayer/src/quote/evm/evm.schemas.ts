@@ -3,12 +3,24 @@ import { MAX_BATCH } from "@privacy-pools-v2/core-sdk/batch-fee";
 import { zNonNegativeBigInt } from "../../relayer.schemas";
 import { zEvmAddress } from "../../config/evm/evm.config.schemas";
 import { BPS, Gas, Wei } from "./unit.types";
+import { MAX_RELAY_INPUTS, MAX_RELAY_OUTPUTS, SWAP_DEPOSIT_KINDS } from "./relay_gas_budget";
 
 // -========- Request schemas -========-
+
+// Number of input notes the proof will spend. Gas grows ~250k per extra input
+// (relay_gas_budget.ts extraInput), so the fee is priced for this count. Optional, default 1
+// (older SDKs). Under-declaring cannot cheat the relayer: the strict pre-broadcast fee check
+// refuses a fee that does not cover the real estimate.
+export const zQuoteInputs = z.number().int().min(1).max(MAX_RELAY_INPUTS).optional().default(1);
+// Number of output notes the proof will create (change + recipient notes). ~135k gas each
+// beyond the action's base shape. Optional: omitted = one more output per extra input.
+export const zQuoteOutputs = z.number().int().min(1).max(MAX_RELAY_OUTPUTS).optional();
 
 export const zEvmShieldedQuoteRequest = z.object({
     asset: zEvmAddress,
     commit: z.boolean(),
+    inputs: zQuoteInputs,
+    outputs: zQuoteOutputs,
 });
 
 export const zEvmQuoteRequest = zEvmShieldedQuoteRequest.extend({
@@ -20,7 +32,8 @@ export const zEvmQuoteRequest = zEvmShieldedQuoteRequest.extend({
 // Batch quote request: one recipient/asset for the whole batch, plus the
 // per-item withdrawn values (`amounts`, in batch order). Mirrors the SDK's
 // BatchWithdrawalQuoteParams.
-export const zEvmBatchQuoteRequest = zEvmShieldedQuoteRequest.extend({
+// No `inputs`/`outputs`: batch items are priced one input each (the commitment signs one per-item relayCost).
+export const zEvmBatchQuoteRequest = zEvmShieldedQuoteRequest.omit({ inputs: true, outputs: true }).extend({
     recipient: zEvmAddress,
     extraGas: z.boolean().optional().default(false),
     // Cap at MAX_BATCH so the relayer never signs a batch quote for more items
@@ -151,6 +164,14 @@ export const zEvmSwapQuoteRequest = z
         // cross-chain quote (recipient == address(0)) — see the refinement below.
         dustRescue: zDustRescue.optional(),
         commit: z.boolean(),
+        inputs: zQuoteInputs,
+        // Same-chain reshield: the route deposits the swap output back into the pool inside the
+        // aggregator call ("pool": Entrypoint.deposit, "yield": through a PPRouter into a yield
+        // share), ~0.55M / ~1.05M extra gas (relay_gas_budget.ts reshield*DepositSurcharge).
+        // Declared on the preliminary AND the committed quote (the SDK bounds the committed fee by
+        // the preliminary one). A pricing hint like `inputs`: under-declaring is refused by the
+        // strict pre-broadcast fee check, over-declaring only costs the caller.
+        deposit: z.enum(SWAP_DEPOSIT_KINDS).optional(),
     })
     .superRefine((req, ctx) => {
         // Committed quotes build (and sign) the RelaySwaps routing struct, which needs

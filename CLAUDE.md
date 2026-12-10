@@ -64,6 +64,7 @@ docs/tech-design/
 │  packages/relayer
 ├── relayer/
 │   ├── alert-dispatcher.md
+│   ├── relayer-reports.md
 │   ├── dust-rescue-service.md
 │   └── stellar-relayer.md
 │

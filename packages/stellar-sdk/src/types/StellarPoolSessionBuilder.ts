@@ -10,6 +10,7 @@ import type {
     INoteManager,
     IPaymentRequestService,
     IRelayerInteractor,
+    IStellarRPCInteractor,
     LeafCacheSeed,
     PublicKey,
     RelayerInfo,
@@ -106,10 +107,19 @@ export interface StellarPoolSessionBuilderConfig {
     chainId: number;
     /** The account owner's StrKey address. */
     ownerAddress: StellarAddress;
-    /** Soroban RPC endpoint URL. */
+    /** Soroban RPC endpoint URL. Unused when an `rpcInteractor` override is supplied. */
     rpcUrl: string;
-    /** How often a submitted transaction is re-checked, in ms (`SorobanRPCInteractorConfig.receiptPollIntervalMs`). Default 2000. */
+    /**
+     * How often a submitted transaction is re-checked, in ms (`SorobanRPCInteractorConfig.receiptPollIntervalMs`),
+     * and how often a relayed spend's pool events are polled. Default 2000.
+     */
     receiptPollIntervalMs?: number;
+    /**
+     * How long a relayed spend is awaited, in ms, before the session gives up (`StellarRelayedTxConfirmer`'s
+     * `timeoutMs`). A relayer that reports a hash it never submitted, or whose transaction fails, emits no
+     * pool event, so this is how long such a spend takes to surface as an error. Default 120000.
+     */
+    relayedTxTimeoutMs?: number;
     /** The network passphrase (e.g. `Networks.TESTNET`) this session operates on. */
     networkPassphrase: string;
     /** The pool contract ID — also used for deposit/entrypoint calls (see `StellarEntrypointChainAdapter`'s doc comment: no separate Entrypoint contract exists on Stellar). */
@@ -124,7 +134,7 @@ export interface StellarPoolSessionBuilderConfig {
      * Defaults to `ownerAddress` when omitted.
      */
     readSourcePublicKey?: string;
-    /** Earliest ledger to scan for contract events. Omitted = `getEvents`' own recent-window fallback. */
+    /** Earliest ledger to scan for contract events. Omitted = the RPC's retention floor. */
     deploymentLedger?: string;
     /** Pre-derived key material. Not required when a `keystoreManager` override is supplied. */
     protocolKeys?: ProtocolKeys;
@@ -171,4 +181,11 @@ export interface StellarPoolSessionBuilderConfig {
     paymentRequestService?: IPaymentRequestService;
     /** Overrides the relayer interactor (bypasses `relayers`). */
     relayerInteractor?: IRelayerInteractor<StellarAddress>;
+    /**
+     * Overrides the Soroban RPC interactor (bypasses `rpcUrl`) everywhere the builder would
+     * construct a `SorobanRPCInteractor` — contract interactors, wallet interactors, receipt
+     * waits. Lets an app back `getEvents` with an indexer, since a public Soroban RPC only
+     * retains a bounded ledger window (~7 days) of events.
+     */
+    rpcInteractor?: IStellarRPCInteractor;
 }

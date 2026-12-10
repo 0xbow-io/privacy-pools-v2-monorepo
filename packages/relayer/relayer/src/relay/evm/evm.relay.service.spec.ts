@@ -1,4 +1,6 @@
 import { Test, TestingModule } from "@nestjs/testing";
+import { DEFAULT_RELAY_GAS_BUDGETS } from "../../quote/evm/relay_gas_budget";
+import { EvmQuoteService } from "../../quote/evm/evm.quote.service";
 import { RateProvider } from "../../rate_provider/rate_types";
 import { mock } from "jest-mock-extended";
 import { BadRequestException } from "@nestjs/common";
@@ -145,6 +147,8 @@ describe("EvmRelayService.registerAndWithdrawal", () => {
                 { provide: DustRescuePricingService, useValue: dustRescuePricing },
                 { provide: DustRescueForwardingService, useValue: dustRescueForwarding },
                 { provide: YieldZapRegistry, useValue: yieldZapRegistry },
+                // Fee valued 1:1 in native wei (pre-broadcast fee check, EvmQuoteService.feeInNativeWei).
+                { provide: EvmQuoteService, useValue: { feeInNativeWei: jest.fn(async (_asset: string, fee: bigint) => fee) } },
             ],
         }).compile();
 
@@ -264,6 +268,7 @@ describe("EVMChainService.simulateAndWriteRegisterAndRelay", () => {
     const mockConfigService = {
         signerPrivateKey: jest.fn().mockReturnValue(FIRST_ANVIL_PKEY),
         relayGasCapMultiplier: jest.fn().mockReturnValue(3n),
+        relayGasBudgets: jest.fn().mockReturnValue(DEFAULT_RELAY_GAS_BUDGETS),
         chainConfig: jest.fn().mockReturnValue({ name: "anvil" }),
         nativeCurrency: jest.fn().mockReturnValue({ name: "Ether", symbol: "ETH", decimals: 18 }),
         rpcUrl: jest.fn().mockReturnValue("http://localhost:8545"),
@@ -279,6 +284,7 @@ describe("EVMChainService.simulateAndWriteRegisterAndRelay", () => {
             writeContract,
         };
         jest.spyOn(service as unknown as { client: () => unknown }, "client").mockResolvedValue(mockPublicClient);
+        jest.spyOn(service as unknown as { relayGasPrice: () => Promise<bigint> }, "relayGasPrice").mockResolvedValue(1n);
         jest.spyOn(service as unknown as { signer: () => unknown }, "signer").mockResolvedValue(mockWalletClient);
         return { simulateContract, writeContract };
     }
@@ -305,6 +311,7 @@ describe("EVMChainService.simulateAndWriteRegisterAndRelay", () => {
             noteData: [],
             data: "0x00",
             registration: REGISTRATION,
+            committedFeeWei: 10n ** 30n,
         });
 
         expect(result).toBe(TX_HASH);
@@ -331,6 +338,7 @@ describe("EVMChainService.simulateAndWriteRegisterAndRelay", () => {
             throw new Error("register reverted");
         });
         jest.spyOn(service as unknown as { client: () => unknown }, "client").mockResolvedValue({ simulateContract, estimateContractGas: jest.fn(async () => 500_000n) });
+        jest.spyOn(service as unknown as { relayGasPrice: () => Promise<bigint> }, "relayGasPrice").mockResolvedValue(1n);
         jest.spyOn(service as unknown as { signer: () => unknown }, "signer").mockResolvedValue({
             account: { address: "0x0000000000000000000000000000000000000001" },
             writeContract: jest.fn(),
@@ -342,6 +350,7 @@ describe("EVMChainService.simulateAndWriteRegisterAndRelay", () => {
                 noteData: [],
                 data: "0x00",
                 registration: REGISTRATION,
+                committedFeeWei: 10n ** 30n,
             })
         ).rejects.toBeInstanceOf(BadRequestException);
     });
@@ -369,6 +378,7 @@ describe("EVMChainService.simulateAndWriteRegisterAndRelay", () => {
             throw viemRevert;
         });
         jest.spyOn(service as unknown as { client: () => unknown }, "client").mockResolvedValue({ simulateContract, estimateContractGas: jest.fn(async () => 500_000n) });
+        jest.spyOn(service as unknown as { relayGasPrice: () => Promise<bigint> }, "relayGasPrice").mockResolvedValue(1n);
         jest.spyOn(service as unknown as { signer: () => unknown }, "signer").mockResolvedValue({
             account: { address: "0x0000000000000000000000000000000000000001" },
             writeContract: jest.fn(),
@@ -380,6 +390,7 @@ describe("EVMChainService.simulateAndWriteRegisterAndRelay", () => {
                 noteData: [],
                 data: "0x00",
                 registration: REGISTRATION,
+                committedFeeWei: 10n ** 30n,
             })
             .catch((e: unknown) => e);
 
@@ -436,6 +447,8 @@ describe("EvmRelayService.relayAndAnnounce", () => {
                 { provide: DustRescuePricingService, useValue: dustRescuePricing },
                 { provide: DustRescueForwardingService, useValue: dustRescueForwarding },
                 { provide: YieldZapRegistry, useValue: yieldZapRegistry },
+                // Fee valued 1:1 in native wei (pre-broadcast fee check, EvmQuoteService.feeInNativeWei).
+                { provide: EvmQuoteService, useValue: { feeInNativeWei: jest.fn(async (_asset: string, fee: bigint) => fee) } },
             ],
         }).compile();
 
@@ -549,6 +562,7 @@ describe("EVMChainService.simulateAndWriteRelayAndAnnounce", () => {
     const mockConfigService = {
         signerPrivateKey: jest.fn().mockReturnValue(FIRST_ANVIL_PKEY),
         relayGasCapMultiplier: jest.fn().mockReturnValue(3n),
+        relayGasBudgets: jest.fn().mockReturnValue(DEFAULT_RELAY_GAS_BUDGETS),
         chainConfig: jest.fn().mockReturnValue({ name: "anvil" }),
         nativeCurrency: jest.fn().mockReturnValue({ name: "Ether", symbol: "ETH", decimals: 18 }),
         rpcUrl: jest.fn().mockReturnValue("http://localhost:8545"),
@@ -564,6 +578,7 @@ describe("EVMChainService.simulateAndWriteRelayAndAnnounce", () => {
             writeContract,
         };
         jest.spyOn(service as unknown as { client: () => unknown }, "client").mockResolvedValue(mockPublicClient);
+        jest.spyOn(service as unknown as { relayGasPrice: () => Promise<bigint> }, "relayGasPrice").mockResolvedValue(1n);
         jest.spyOn(service as unknown as { signer: () => unknown }, "signer").mockResolvedValue(mockWalletClient);
         return { simulateContract, writeContract };
     }
@@ -590,6 +605,7 @@ describe("EVMChainService.simulateAndWriteRelayAndAnnounce", () => {
             noteData: [],
             data: "0x00",
             announcement: ANNOUNCEMENT,
+            committedFeeWei: 10n ** 30n,
         });
 
         expect(result).toBe(TX_HASH);
@@ -620,6 +636,7 @@ describe("EVMChainService.simulateAndWriteRelayAndAnnounce", () => {
             throw new Error("announce reverted");
         });
         jest.spyOn(service as unknown as { client: () => unknown }, "client").mockResolvedValue({ simulateContract, estimateContractGas: jest.fn(async () => 500_000n) });
+        jest.spyOn(service as unknown as { relayGasPrice: () => Promise<bigint> }, "relayGasPrice").mockResolvedValue(1n);
         jest.spyOn(service as unknown as { signer: () => unknown }, "signer").mockResolvedValue({
             account: { address: "0x0000000000000000000000000000000000000001" },
             writeContract: jest.fn(),
@@ -631,6 +648,7 @@ describe("EVMChainService.simulateAndWriteRelayAndAnnounce", () => {
                 noteData: [],
                 data: "0x00",
                 announcement: ANNOUNCEMENT,
+                committedFeeWei: 10n ** 30n,
             })
         ).rejects.toBeInstanceOf(BadRequestException);
     });
@@ -659,6 +677,9 @@ const NO_DUST_RESCUE: RelaySwapRouting["dustRescue"] = {
     spendingPubKey: "0x",
     viewingPubKey: "0x",
 };
+
+const SWAP_ENTRYPOINT = "0x00000000000000000000000000000000000E7001" as `0x${string}`;
+const SWAP_PP_ROUTER = "0x00000000000000000000000000000000000BB001" as `0x${string}`;
 
 function buildRouting(overrides: Partial<RelaySwapRouting> = {}): RelaySwapRouting {
     return {
@@ -756,6 +777,8 @@ describe("EvmRelayService (relaySwap)", () => {
                 { provide: DustRescuePricingService, useValue: mockDustRescuePricing },
                 { provide: DustRescueForwardingService, useValue: mockDustRescueForwarding },
                 { provide: YieldZapRegistry, useValue: mockYieldZapRegistry },
+                // Fee valued 1:1 in native wei (pre-broadcast fee check, EvmQuoteService.feeInNativeWei).
+                { provide: EvmQuoteService, useValue: { feeInNativeWei: jest.fn(async (_asset: string, fee: bigint) => fee) } },
             ],
         }).compile();
 
@@ -769,6 +792,8 @@ describe("EvmRelayService (relaySwap)", () => {
         // never redirects the expected fee recipient away from FEE_RECEIVER in these specs.
         mockConfigService.isFeeReceiverSameAsSigner.mockReturnValue(true);
         mockConfigService.maxSwapValueWei.mockReturnValue(Wei(5_000_000_000_000_000n)); // 0.005 ETH (B2)
+        mockConfigService.entrypointContractAddress.mockReturnValue(SWAP_ENTRYPOINT);
+        mockConfigService.allowedProcessors.mockReturnValue([SWAP_PP_ROUTER]);
         mockChainService.verifyRelaySwapCommitment.mockResolvedValue(true);
         // Default: matches buildRouting()'s default dustRecipient, so the RC-03
         // dustRescue/dustRecipient guard doesn't fire for specs that don't test it.
@@ -806,6 +831,19 @@ describe("EvmRelayService (relaySwap)", () => {
         expect(mockContractService.sdkRelaySwap).toHaveBeenCalledWith(expect.objectContaining({ zap: ZAP }));
     });
 
+    it("Reads a reshield's pool deposit from the committed calldata, never the quote.", async () => {
+        const viaEntrypoint = `0xa83cbaa3${SWAP_ENTRYPOINT.slice(2).toUpperCase()}` as `0x${string}`;
+        await service.relaySwap(buildRequest(buildRouting({ recipient: ZERO_ADDRESS, swapCalldata: viaEntrypoint })));
+        expect(mockContractService.sdkRelaySwap).toHaveBeenLastCalledWith(expect.objectContaining({ deposit: "pool" }));
+
+        const viaRouter = `0xa83cbaa3${SWAP_PP_ROUTER.slice(2)}${SWAP_ENTRYPOINT.slice(2)}` as `0x${string}`;
+        await service.relaySwap(buildRequest(buildRouting({ recipient: ZERO_ADDRESS, swapCalldata: viaRouter })));
+        expect(mockContractService.sdkRelaySwap).toHaveBeenLastCalledWith(expect.objectContaining({ deposit: "yield" }));
+
+        await service.relaySwap(buildRequest(buildRouting()));
+        expect(mockContractService.sdkRelaySwap).toHaveBeenLastCalledWith(expect.objectContaining({ deposit: undefined }));
+    });
+
     it("Rejects a yield share with no boot-derived zap.", async () => {
         mockConfigService.asset.mockReturnValue({
             address: TEST_ASSET,
@@ -825,6 +863,14 @@ describe("EvmRelayService (relaySwap)", () => {
         await service.relaySwap(request);
         const payload = mockContractService.sdkRelaySwap.mock.calls[0][0];
         expect(payload.zap).toBeUndefined();
+        expect(payload.committedFeeWei).toBe(0n); // routing.feeAmount is 0 in this fixture
+    });
+
+    it("values the committed swap fee in native wei for the pre-broadcast fee check.", async () => {
+        const request = buildRequest(buildRouting({ recipient: ZERO_ADDRESS, feeAmount: 7n }));
+        await service.relaySwap(request);
+        const payload = mockContractService.sdkRelaySwap.mock.calls[0][0];
+        expect(payload.committedFeeWei).toBe(7n);
     });
 
     it("Relays a swap with a zero recipient when nativeGas and minOutputAmount are zero.", async () => {

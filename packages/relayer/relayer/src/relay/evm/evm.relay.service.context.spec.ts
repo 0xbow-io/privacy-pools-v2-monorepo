@@ -1,4 +1,5 @@
 import { Test, TestingModule } from "@nestjs/testing";
+import { EvmQuoteService } from "../../quote/evm/evm.quote.service";
 import { mock } from "jest-mock-extended";
 import { BadRequestException } from "@nestjs/common";
 import { Address, getAddress } from "viem";
@@ -111,6 +112,8 @@ describe("EvmRelayService — proof context check", () => {
                 { provide: DustRescuePricingService, useValue: mock<DustRescuePricingService>() },
                 { provide: DustRescueForwardingService, useValue: mock<DustRescueForwardingService>() },
                 { provide: YieldZapRegistry, useValue: mock<YieldZapRegistry>() },
+                // Fee valued 1:1 in native wei (pre-broadcast fee check, EvmQuoteService.feeInNativeWei).
+                { provide: EvmQuoteService, useValue: { feeInNativeWei: jest.fn(async (_asset: string, fee: bigint) => fee) } },
             ],
         }).compile();
 

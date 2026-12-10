@@ -12,7 +12,7 @@ import {
 } from "./types";
 import { toRoutingDustRescue } from "../../relay/evm/dust_rescue_routing";
 import { BPS, Gas, Wei } from "./unit.types";
-import { RELAY_GAS_BUDGET, relayGasBudget, relaySwapGasBudget } from "./relay_gas_budget";
+import { RELAY_GAS_BUDGET, RelayGasBudgets } from "./relay_gas_budget";
 import { EvmAddress, NATIVE_ASSET_ADDRESS } from "../../config/evm/evm.types";
 import { getAddress, parseAbi } from "viem";
 import { resolveFeeReceiver } from "./utils";
@@ -23,7 +23,7 @@ import { ChainedQuoteService } from "../quote.interface";
 import { ChainType } from "../../config/enums";
 import { RateProviderService } from "../../rate_provider/rate_provider.service";
 import { RateProvider, TokenDescription } from "../../rate_provider/rate_types";
-import { calculateBpsFee, calculateExactBpsFee, calculateExactFlatFee, calculateExtraGas, calculateFlatFee, nativeToToken } from "./fee.calculations";
+import { calculateBpsFee, calculateExactBpsFee, calculateExactFlatFee, calculateExtraGas, calculateFlatFee, nativeToToken, tokenToNative, type FeeAlertContext } from "./fee.calculations";
 import { EvmContractService } from "../../sdk/evm.contract.service";
 import { EvmAssetConfig } from "../../config/types";
 import {
@@ -64,8 +64,17 @@ export class EvmQuoteService implements ChainedQuoteService<ChainType.EVM> {
 
     // Gas budgets are shared with EVMChainService's broadcast cap (relay_gas_budget.ts) so the
     // priced gas and the refused gas can never drift apart.
-    readonly relayTxCost = RELAY_GAS_BUDGET.relay;
-    readonly shieldedTransferTxCost = RELAY_GAS_BUDGET.shieldedTransfer;
+    /// This chain's gas budgets (config `gas_budget`); the chain service caps and fee-checks
+    /// broadcasts with the same instance, so quote and cap agree per chain.
+    private get gasBudgets(): RelayGasBudgets {
+        return this.configService.relayGasBudgets();
+    }
+    get relayTxCost() {
+        return this.gasBudgets.get("relay");
+    }
+    get shieldedTransferTxCost() {
+        return this.gasBudgets.get("shieldedTransfer");
+    }
     readonly extraGasTxCost = RELAY_GAS_BUDGET.extraGasTx;
     readonly extraGasFundAmount = RELAY_GAS_BUDGET.extraGasFund;
 
@@ -79,7 +88,8 @@ export class EvmQuoteService implements ChainedQuoteService<ChainType.EVM> {
     ) {}
 
     async quoteTransfer(params: EvmTransferQuoteRequestDto): Promise<EvmTransferQuoteResponseDto> {
-        const { asset, commit } = params;
+        const { asset, commit, inputs, outputs } = params;
+        const txCost = this.gasBudgets.shieldedTransfer(inputs, outputs);
         // shielded transfer: flat fee only, no extraGas
         // Gas price, asset config, and the rate quote are independent — run them
         // concurrently (the batched transport coalesces same-tick RPC calls).
@@ -89,14 +99,14 @@ export class EvmQuoteService implements ChainedQuoteService<ChainType.EVM> {
             this.quoteInNativeToken(asset),
         ]);
         const flatFeeAmount = this.configService.flatFeeAmount();
-        const { transactionPrice } = this.calculateTransactionCost(false, gasPrice, true);
+        const { transactionPrice } = this.calculateTransactionCost(false, gasPrice, true, txCost);
         const transactionPriceInToken = nativeToToken(transactionPrice, nativeQuote, this.configService.asset(asset).decimals);
-        const feeAmount = calculateFlatFee(transactionPriceInToken, flatFeeAmount, maxRelayFee);
+        const feeAmount = calculateFlatFee(transactionPriceInToken, flatFeeAmount, maxRelayFee, this.feeAlert());
 
         const quoteResponse: EvmTransferQuoteResponseDto = {
             feeAmount,
             gasPrice,
-            txCost: this.shieldedTransferTxCost,
+            txCost,
             processor: this.configService.processorAddress("transfer"),
         };
 
@@ -109,7 +119,7 @@ export class EvmQuoteService implements ChainedQuoteService<ChainType.EVM> {
     }
 
     async quote(params: EvmWithdrawalQuoteRequestDto, exact: boolean): Promise<EvmWithdrawalQuoteResponseDto> {
-        const { asset, amount, extraGas, recipient, commit } = params;
+        const { asset, amount, extraGas, recipient, commit, inputs, outputs } = params;
 
         // Privacy: no recipient/amount in logs (audit R-H4); no bigint in meta
         // (fatFormat JSON.stringify throws on bigint).
@@ -123,7 +133,7 @@ export class EvmQuoteService implements ChainedQuoteService<ChainType.EVM> {
         const flatFeeAmount = this.configService.flatFeeAmount();
         this.logger.info(`maxRelayFee: ${maxRelayFee}`);
         // A yield share leaves through its PPRouter (redeem + unwrap), which costs more gas.
-        const withdrawTxCost = relayGasBudget(this.isYieldShare(asset));
+        const withdrawTxCost = this.gasBudgets.relay(this.isYieldShare(asset), inputs, outputs);
         const { transactionPrice: relayPrice, extraGasDetail } = this.calculateTransactionCost(extraGas, gasPrice, false, withdrawTxCost);
 
         let feeAmount: Wei;
@@ -136,18 +146,18 @@ export class EvmQuoteService implements ChainedQuoteService<ChainType.EVM> {
 
         if (exact) {
             if (assetConfig.fee_bps) {
-                const result = calculateExactBpsFee(amount, assetConfig.fee_bps, nativeQuote, relayPrice, maxRelayFee, assetConfig.decimals);
+                const result = calculateExactBpsFee(amount, assetConfig.fee_bps, nativeQuote, relayPrice, maxRelayFee, assetConfig.decimals, this.feeAlert());
                 feeAmount = result.feeAmount;
                 responseAmount = result.requiredInput;
             } else {
-                feeAmount = calculateFlatFee(relayPriceInToken, flatFeeAmount, maxRelayFee);
+                feeAmount = calculateFlatFee(relayPriceInToken, flatFeeAmount, maxRelayFee, this.feeAlert());
                 responseAmount = calculateExactFlatFee(amount, feeAmount);
             }
         } else {
             if (assetConfig.fee_bps) {
-                feeAmount = calculateBpsFee(amount, assetConfig.fee_bps, nativeQuote, relayPrice, maxRelayFee, assetConfig.decimals);
+                feeAmount = calculateBpsFee(amount, assetConfig.fee_bps, nativeQuote, relayPrice, maxRelayFee, assetConfig.decimals, this.feeAlert());
             } else {
-                feeAmount = calculateFlatFee(relayPriceInToken, flatFeeAmount, maxRelayFee);
+                feeAmount = calculateFlatFee(relayPriceInToken, flatFeeAmount, maxRelayFee, this.feeAlert());
             }
             responseAmount = amount;
         }
@@ -210,7 +220,6 @@ export class EvmQuoteService implements ChainedQuoteService<ChainType.EVM> {
         const flatFeeAmount = this.configService.flatFeeAmount();
         const assetConfig = this.configService.asset(asset);
 
-        const count = BigInt(amounts.length);
         const summed = amounts.reduce((sum, a) => Wei(sum + a), Wei(0n));
 
         // NORMAL single-tx fee per item, SDK-verified. Each batch item pays exactly
@@ -223,7 +232,7 @@ export class EvmQuoteService implements ChainedQuoteService<ChainType.EVM> {
         // asset charges relayCost + flatFee per item (N flat fees total).
         // Priced at the batch PER-ITEM budget: N transacts share one call's overhead
         // (measured ~611k/item on a 4-item relayBatch vs ~740k for a standalone relay).
-        const { transactionPrice: relayPrice } = this.calculateTransactionCost(false, gasPrice, false, RELAY_GAS_BUDGET.relayBatchItem);
+        const { transactionPrice: relayPrice } = this.calculateTransactionCost(false, gasPrice, false, this.gasBudgets.get("relayBatchItem"));
         const relayCost = nativeToToken(relayPrice, nativeQuote, assetConfig.decimals);
         const feeBps = assetConfig.fee_bps ?? BPS(0n);
         const flatFee = feeBps > 0n ? Wei(0n) : Wei(flatFeeAmount);
@@ -248,7 +257,7 @@ export class EvmQuoteService implements ChainedQuoteService<ChainType.EVM> {
 
         // txCost reports the whole-batch gas estimate (N transacts) for display; it
         // no longer drives the fee, which is per-item single-tx cost.
-        const batchGas = Gas(RELAY_GAS_BUDGET.relayBatchItem * BigInt(count));
+        const batchGas = this.gasBudgets.relayBatch(amounts.length);
 
         // Gate EIP-712 signing on `commit === true`, mirroring the single-withdraw
         // `quote()` path. A non-committing caller gets the fee estimate only; we do
@@ -287,8 +296,12 @@ export class EvmQuoteService implements ChainedQuoteService<ChainType.EVM> {
 
     // RelaySwaps gas cost (withdraw + DEX aggregator call) and the B2 gas-swap surcharge —
     // see relay_gas_budget.ts for the rationale of each number.
-    readonly relaySwapTxCost = RELAY_GAS_BUDGET.relaySwap;
-    readonly b2GasSwapTxCostSurcharge = RELAY_GAS_BUDGET.b2GasSwapSurcharge;
+    get relaySwapTxCost() {
+        return this.gasBudgets.get("relaySwap");
+    }
+    get b2GasSwapTxCostSurcharge() {
+        return this.gasBudgets.get("b2GasSwapSurcharge");
+    }
 
     async quoteSwap(params: EvmSwapQuoteRequestDto): Promise<EvmSwapQuoteResponseDto> {
         if (!this.configService.relaySwapsContractAddress()) {
@@ -325,7 +338,9 @@ export class EvmQuoteService implements ChainedQuoteService<ChainType.EVM> {
           gasSwapCalldata,
           dustRecipient,
           dustRescue,
-          commit
+          commit,
+          inputs,
+          deposit
         } = params;
 
         this.logger.info("EVM swap quote fee calculation", { asset, outputToken });
@@ -334,8 +349,9 @@ export class EvmQuoteService implements ChainedQuoteService<ChainType.EVM> {
         // already guarantees gasSwapCalldata + gasSwapMaxInput are present alongside it on
         // a committed request; the extra relayer gas is surcharged onto txCost below.
         const b2Active = swapValue !== undefined && swapValue > 0n;
-        // A yield-share input is redeemed first (executeUnwrapped): surcharge that gas too.
-        const txCost = relaySwapGasBudget(b2Active, this.isYieldShare(asset));
+        // A yield-share input is redeemed first (executeUnwrapped): surcharge that gas too. A
+        // same-chain reshield route also deposits into the pool: priced from the declared `deposit`.
+        const txCost = this.gasBudgets.relaySwap(b2Active, this.isYieldShare(asset), inputs, deposit);
         const [gasPrice, { maxRelayFee }, nativeQuote] = await Promise.all([
             this.chainService.getGasPrice(),
             this.contractService.getAssetConfig(asset),
@@ -348,9 +364,9 @@ export class EvmQuoteService implements ChainedQuoteService<ChainType.EVM> {
 
         let feeAmount: Wei;
         if (assetConfig.fee_bps) {
-            feeAmount = calculateBpsFee(amount, assetConfig.fee_bps, nativeQuote, transactionPrice, maxRelayFee, assetConfig.decimals);
+            feeAmount = calculateBpsFee(amount, assetConfig.fee_bps, nativeQuote, transactionPrice, maxRelayFee, assetConfig.decimals, this.feeAlert());
         } else {
-            feeAmount = calculateFlatFee(relayPriceInToken, flatFeeAmount, maxRelayFee);
+            feeAmount = calculateFlatFee(relayPriceInToken, flatFeeAmount, maxRelayFee, this.feeAlert());
         }
 
         // ETH gas top-up, mirroring the withdrawal path's `extraGas` flag: the client
@@ -512,6 +528,16 @@ export class EvmQuoteService implements ChainedQuoteService<ChainType.EVM> {
         return this.configService.asset(asset).underlying !== undefined;
     }
 
+    /// A fee in `asset` base units valued in native wei at the current rate — the same
+    /// quoteInNativeToken path the quote priced it with (native 1:1, yield shares via
+    /// previewRedeem, ERC-20s via their configured rate provider). Used by the relay path's
+    /// pre-broadcast fee check (EvmRelayService → EVMChainService.writeWithGasCap).
+    async feeInNativeWei(asset: EvmAddress, feeAmount: bigint): Promise<Wei> {
+        if (feeAmount === 0n) return Wei(0n);
+        const nativeQuote = await this.quoteInNativeToken(asset);
+        return tokenToNative(feeAmount, nativeQuote, this.configService.asset(asset).decimals);
+    }
+
     async quoteInNativeToken(asset: EvmAddress) {
         const assetConfig = this.configService.asset(asset);
         if (this.isNativeToken(assetConfig)) {
@@ -546,17 +572,21 @@ export class EvmQuoteService implements ChainedQuoteService<ChainType.EVM> {
     // for the recipient floor, so fee and floor come from the same on-chain number.
     // The rate is Aave accounting (monotonic, not a pool price), so no historic check.
     private async quoteViaUnderlying(assetConfig: EvmAssetConfig): Promise<{ num: bigint; den: bigint }> {
+        // Operator config faults: logged with a per-chain alert (CLAUDE.md §4b) before the 400.
+        const underlyingDedupKey = `quote.underlyingMisconfigured.${this.configService.chainId()}`;
         if (assetConfig.underlying === undefined) {
-            throw new BadRequestException(`Asset ${assetConfig.ticker} uses quoter "Underlying" but has no underlying configured`);
+            const error = `Asset ${assetConfig.ticker} uses quoter "Underlying" but has no underlying configured`;
+            this.logger.error(error, { alert: true, dedupKey: underlyingDedupKey });
+            throw new BadRequestException(error);
         }
         const underlying = this.configService.asset(assetConfig.underlying);
         // A Native-treated underlying (WETH / native sentinel) quotes 1:1 to gas via
         // quoteInNativeToken's native branch, so a native-mode wrapper (ppETH over WETH)
         // prices as previewRedeem(1 share) worth of native. Only a chained share is refused.
         if (underlying.quoter === RateProvider.UNDERLYING) {
-            throw new BadRequestException(
-                `Asset ${assetConfig.ticker}: underlying ${underlying.ticker} is itself a share token — chained wrappers are not supported`
-            );
+            const error = `Asset ${assetConfig.ticker}: underlying ${underlying.ticker} is itself a share token — chained wrappers are not supported`;
+            this.logger.error(error, { alert: true, dedupKey: underlyingDedupKey });
+            throw new BadRequestException(error);
         }
         const underlyingQuote = await this.quoteInNativeToken(underlying.address);
         const oneShare = 10n ** BigInt(assetConfig.decimals);
@@ -567,7 +597,9 @@ export class EvmQuoteService implements ChainedQuoteService<ChainType.EVM> {
             args: [oneShare],
         });
         if (redeem === 0n) {
-            throw new BadRequestException(`Asset ${assetConfig.ticker}: previewRedeem(1 share) returned 0 — cannot price shares`);
+            const error = `Asset ${assetConfig.ticker}: previewRedeem(1 share) returned 0 — cannot price shares`;
+            this.logger.error(error, { alert: true, dedupKey: `quote.previewRedeemZero.${this.configService.chainId()}` });
+            throw new BadRequestException(error);
         }
         return {
             num: underlyingQuote.num * redeem,
@@ -579,6 +611,10 @@ export class EvmQuoteService implements ChainedQuoteService<ChainType.EVM> {
     // against the wrapped form); otherwise the sentinel-addressed native asset —
     // which on chains like Citrea is not ETH-named (cBTC), so ticker lookups alone
     // cannot find it.
+    private feeAlert(): FeeAlertContext {
+        return { logger: this.logger, chainId: this.configService.chainId() };
+    }
+
     private nativeAssetConfig(): EvmAssetConfig {
         const assets = this.configService.allAssets();
         const native =
@@ -586,7 +622,7 @@ export class EvmQuoteService implements ChainedQuoteService<ChainType.EVM> {
             assets.find((a) => a.address.toLowerCase() === NATIVE_ASSET_ADDRESS);
         if (native === undefined) {
             const error = `No native asset configured for chain ${this.configService.chainId()}: cannot convert an ERC20 fee quote into the native asset`;
-            this.logger.error(error);
+            this.logger.error(error, { alert: true, dedupKey: `quote.nativeAssetMissing.${this.configService.chainId()}` });
             throw new BadRequestException(error);
         }
         return native;

@@ -1,7 +1,6 @@
 import { Keypair } from "@stellar/stellar-sdk";
 
 import type {
-    Address,
     IASPDataProvider,
     ICircuitArtifacts,
     ICryptoService,
@@ -10,9 +9,11 @@ import type {
     INoteManager,
     IPaymentRequestService,
     IRelayerInteractor,
+    IStellarRPCInteractor,
     IStellarWalletInteractor,
     IStorageService,
     PersistentStorageConfig,
+    RelayerInfo,
     StellarPoolSession,
     StellarAddress,
     StellarDeriveFromSignatureConfig,
@@ -50,18 +51,28 @@ import {
     SorobanRPCInteractor,
     StellarAddressOrEmptySchema,
     StellarAddressSchema,
+    StellarAddressFieldConverter,
     StellarASPRegistryInteractor,
     StellarCryptoService,
     StellarProofService,
+    StellarRelayedTxConfirmer,
     StellarRelayerInteractor,
     TokenIdFieldSchema,
     WitnessPreparationService,
 } from "../../internal.js";
 
-/** Any signed-in relayer method throws when relaying was never configured — see the class doc. */
+/**
+ * Default relayer interactor when relaying was never configured — see the class doc.
+ * `getRelayers()` resolves `[]` because `prepareWithdraw`/`prepareTransfer` call it
+ * unconditionally (core-sdk `settleRelayerQuotes`), so throwing there would break the
+ * self-submitted paths too, not just relayed ones. Every other method throws.
+ */
 function createUnconfiguredRelayerInteractor(): IRelayerInteractor<StellarAddress> {
     return new Proxy({} as IRelayerInteractor<StellarAddress>, {
         get(_target, prop) {
+            if (prop === "getRelayers") {
+                return async (): Promise<RelayerInfo<StellarAddress>[]> => [];
+            }
             return (): never => {
                 throw new InvalidBuilderConfig(
                     `Relaying is not configured — supply \`relayers\` or a \`relayerInteractor\` ` +
@@ -101,11 +112,10 @@ function buildStorageService(cfg?: PersistentStorageConfig): IStorageService | u
  * `PoolSessionBuilder`'s own doc comment recommends for EVM.
  *
  * `relayerInteractor` defaults to a {@link StellarRelayerInteractor} when `relayers` is supplied,
- * or a stub that throws on every method when neither `relayers` nor a `relayerInteractor`
- * override is supplied. `StellarRelayerInteractor` only supports the relayed-withdrawal path
- * (`getWithdrawalQuote`/`relayWithdrawal`) — the one flow the reference relayer service
- * actually implements; every other relayer method throws (see its class doc for why each is
- * unsupported, including batch withdrawal — see `StellarRelayBatchCodec`'s doc comment).
+ * or a stub (when neither `relayers` nor a `relayerInteractor` override is supplied) whose
+ * `getRelayers()` resolves `[]` — so self-submitted withdraw/transfer still work — and whose
+ * every other method throws. `StellarRelayerInteractor` relays withdrawals, batch withdrawals
+ * and private transfers; swaps and stealth announcements throw (see its class doc).
  * deposit/transact self-submit/ragequit/keystore are unaffected either way.
  *
  * Deliberately a static-factory class, not a plain exported function — matches evm-sdk's
@@ -130,14 +140,16 @@ export class StellarPoolSessionBuilder {
             ? BigInt(config.deploymentLedger)
             : undefined;
 
-        const rpcInteractor = new SorobanRPCInteractor(
-            {
-                rpcUrl: config.rpcUrl,
-                networkPassphrase: config.networkPassphrase,
-                receiptPollIntervalMs: config.receiptPollIntervalMs,
-            },
-            { logger },
-        );
+        const rpcInteractor: IStellarRPCInteractor =
+            config.rpcInteractor ??
+            new SorobanRPCInteractor(
+                {
+                    rpcUrl: config.rpcUrl,
+                    networkPassphrase: config.networkPassphrase,
+                    receiptPollIntervalMs: config.receiptPollIntervalMs,
+                },
+                { logger },
+            );
 
         const walletInteractor = StellarPoolSessionBuilder.buildWalletInteractor(
             config.walletInteractor,
@@ -246,17 +258,23 @@ export class StellarPoolSessionBuilder {
 
         const sharedStorage = buildStorageService(config.persistentStorage);
         const noteStorageAdapter = sharedStorage
-            ? new NoteStorageAdapter(
+            ? new NoteStorageAdapter<StellarAddress>(
                   config.chainId,
                   sharedStorage,
-                  config.ownerAddress as unknown as Address,
+                  config.ownerAddress,
+                  // Stellar notes carry strkey owner/token fields; the EVM default schema would
+                  // reject every persisted note on reload.
+                  StellarAddressSchema,
               )
             : undefined;
         const paymentRequestStorageAdapter = sharedStorage
-            ? new PaymentRequestStorageAdapter(
+            ? new PaymentRequestStorageAdapter<StellarAddress>(
                   config.chainId,
                   sharedStorage,
-                  config.ownerAddress as unknown as Address,
+                  config.ownerAddress,
+                  // Same reason as the note adapter above: a persisted Stellar request carries a
+                  // `C…` token and `G…` recipient, which the EVM default schema rejects on reload.
+                  StellarAddressSchema,
               )
             : undefined;
 
@@ -272,19 +290,22 @@ export class StellarPoolSessionBuilder {
 
         const paymentRequestService =
             config.paymentRequestService ??
-            new PaymentRequestService(
+            new PaymentRequestService<StellarAddress>(
                 {
-                    ownerAddress: config.ownerAddress as Address,
+                    ownerAddress: config.ownerAddress,
+                    addressFieldConverter: new StellarAddressFieldConverter(),
+                    addressSchema: StellarAddressSchema,
                     cryptoService: genericCryptoService,
                     hashService,
                     noteComputationService,
                     keystoreManager,
                     storageAdapter:
                         paymentRequestStorageAdapter ??
-                        new PaymentRequestStorageAdapter(
+                        new PaymentRequestStorageAdapter<StellarAddress>(
                             config.chainId,
                             new InMemoryStorageService(),
-                            config.ownerAddress as unknown as Address,
+                            config.ownerAddress,
+                            StellarAddressSchema,
                         ),
                 },
                 { logger },
@@ -320,6 +341,18 @@ export class StellarPoolSessionBuilder {
                 aspClient,
                 relayerInteractor,
                 rpcInteractor,
+                // Relayed spends are confirmed from bulk pool-event reads, not by asking
+                // the RPC about the relayer's tx hash (which would link the user to it).
+                relayedTxConfirmer: new StellarRelayedTxConfirmer(
+                    {
+                        rpcInteractor,
+                        poolContractId: config.poolContractId,
+                        nullifierExtractor: poolVaultInteractor,
+                        pollIntervalMs: config.receiptPollIntervalMs,
+                        timeoutMs: config.relayedTxTimeoutMs,
+                    },
+                    { logger },
+                ),
                 aspDataProvider,
                 noteComputationService,
                 paymentRequestService,
@@ -340,7 +373,7 @@ export class StellarPoolSessionBuilder {
 
     private static buildWalletInteractor(
         cfg: StellarWalletInteractorConfig | undefined,
-        deps: { rpcInteractor: SorobanRPCInteractor; networkPassphrase: string },
+        deps: { rpcInteractor: IStellarRPCInteractor; networkPassphrase: string },
     ): IStellarWalletInteractor | undefined {
         if (!cfg) return undefined;
         switch (cfg.type) {

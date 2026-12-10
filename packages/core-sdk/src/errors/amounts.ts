@@ -49,7 +49,9 @@ export type AmountErrorCode =
     /** A relayer-signed `feeAmount` is over the amount being withdrawn. */
     | "commitmentFeeExceedsAmountOut"
     /** The deposit budget cannot cover the rate headroom and the zap buffer. */
-    | "yieldBudgetBelowFixedCosts";
+    | "yieldBudgetBelowFixedCosts"
+    /** A reshield swap's fresh quote no longer fits the proven deposit (re-estimate). */
+    | "reshieldQuoteMoved";
 
 /**
  * The figures an error is about, in base units.

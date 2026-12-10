@@ -162,6 +162,14 @@ export { relayerCapsFromDetails } from "./utils/RelayerCaps.js";
 // the recipient keeps scanning for (SCAN_EXPIRY_GRACE_MS), or its copy will misstate one of
 // them. Value-exported so they are defined at runtime, not type-only.
 export { DEFAULT_REQUEST_EXPIRY_MS, SCAN_EXPIRY_GRACE_MS } from "./constant/PaymentRequest.js";
+// Payment-request link codec and its schema factory. A wallet decoding a shared request for a
+// non-EVM chain must validate `tokenId` with that chain's address schema (e.g. stellar-sdk's
+// `StellarAddressSchema`), which the EVM-default `PaymentRequestSchema` would reject.
+export {
+    makePaymentRequestSchemas,
+    parsePaymentRequest,
+    serializePaymentRequest,
+} from "./schemas/PaymentRequest.js";
 
 // Functions
 // Batch fee model — dogfooded by the relayer to charge each item a normal
@@ -500,6 +508,7 @@ export {
     RecipientViewingKeyUnregistered,
     AssetNotSupported,
     DepositBelowMinimum,
+    ReshieldQuoteMoved,
     RelayFeeExceedsMax,
     SwapValueExceedsRelayerCap,
     DestinationCallsUnsupported,

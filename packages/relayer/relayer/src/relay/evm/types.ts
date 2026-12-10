@@ -14,6 +14,7 @@ import {
     zAnnouncement,
 } from "./schemas";
 import { EvmAddress } from "../../config/evm/evm.types";
+import type { SwapDeposit } from "../../quote/evm/relay_gas_budget";
 
 //  transact(
 //      TransactProof memory _proof,
@@ -67,6 +68,10 @@ export interface EvmRelaySDKPayload {
     processorAddress?: EvmAddress;
     // Slippage floor for PPRouter `withdrawToUnderlying` (underlying out).
     minUnderlyingOut?: bigint;
+    // The committed relayer fee valued in native wei at relay time (EvmRelayService).
+    // EVMChainService refuses to broadcast when it is below estimatedGas × the gas
+    // price the relayer will pay + the native value it fronts.
+    committedFeeWei: bigint;
 }
 
 // Payload for an atomic on-chain `registerAndRelay` submission: the same shape as
@@ -92,6 +97,8 @@ export interface EvmRelayBatchSDKPayload {
     proofs: ReshapedProof[];
     transactParams: TransactParams[];
     noteData: NoteData[][];
+    // Summed committed fee of all items, valued in native wei (see EvmRelaySDKPayload).
+    committedFeeWei: bigint;
 }
 export interface EvmRelaySwapPayload extends EvmRelaySDKPayload {
     nativeGas: bigint;
@@ -101,6 +108,9 @@ export interface EvmRelaySwapPayload extends EvmRelaySDKPayload {
     // True when SwapRouting.swapValue > 0 (B2 in-contract gas swap): the broadcast gas cap
     // then includes the surcharge the quote priced for it (relay_gas_budget.ts).
     b2GasSwap?: boolean;
+    // Pool deposit the committed route runs (routeDeposit over the proof-bound swapCalldata), so
+    // the broadcast cap and fee-check budget include the reshield deposit surcharge.
+    deposit?: SwapDeposit;
 }
 
 // -========- Aliases -========-

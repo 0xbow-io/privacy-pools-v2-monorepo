@@ -3,11 +3,11 @@ import { InvalidBuilderConfig } from "../src/internal.js";
 
 /**
  * A relayer interactor whose `getRelayers()` resolves an empty list and every other method
- * throws. Port of stellar-sdk's `noRelayerInteractor.ts` — needed even for purely self-submit
- * sessions: `PoolSessionWithdraw.prepareWithdraw` calls `relayerInteractor.getRelayers()`
- * unconditionally before witness building, so the builder's *default* unconfigured-relayer stub
- * — which throws synchronously on every method, including `getRelayers()` — would break
- * self-submit withdrawals too, not just relayed ones.
+ * throws — what a self-submit session is built with. `PoolSessionBuilder` refuses a config with no
+ * `relayers` unless a `RelayerInteractor` override is supplied, and
+ * `PoolSessionWithdraw.prepareWithdraw` calls `relayerInteractor.getRelayers()` unconditionally
+ * before witness building, so the override must answer that one call. (Stellar's builder installs
+ * an equivalent default itself, so its e2e needs no such stub.)
  */
 // Deliberately implements only `getRelayers` — the other ~11 IRelayerInteractor methods are
 // supplied by the Proxy in createNoRelayerInteractor below, not by this class, so it does not

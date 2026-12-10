@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 import type {
     Address,
@@ -1011,6 +1012,74 @@ describe("PaymentRequestService", () => {
                 PaymentRequestService["exportState"]
             >;
             await expect(service.importState(bad)).rejects.toThrow(InvalidPaymentRequestState);
+        });
+    });
+
+    // A chain whose address is not a field element (Stellar's StrKey) must route the owner
+    // through its field converter for BOTH the slot hashes and the payment-key salt, and must
+    // validate tokenId/recipientAddress with its own schema on generate and import.
+    describe("non-EVM address type", () => {
+        const STRKEY_OWNER = `G${"A".repeat(55)}`;
+        const STRKEY_TOKEN = `C${"B".repeat(55)}`;
+        const OWNER_FIELD = ("0x" + "0f".repeat(32)) as Hex;
+        const StrKeySchema = z.string().regex(/^[GC][A-Z2-7]{55}$/);
+
+        function buildStrKeyService() {
+            const cryptoService = createMockCryptoService();
+            const noteComputationService = createMockNoteComputationService();
+            const toField = vi.fn((_: string) => OWNER_FIELD);
+            const service = new PaymentRequestService<string>({
+                ownerAddress: STRKEY_OWNER,
+                addressFieldConverter: { toField, toTokenIdField: vi.fn() },
+                addressSchema: StrKeySchema,
+                cryptoService,
+                hashService: createMockHashService(),
+                noteComputationService,
+                keystoreManager: createMockKeystoreManager(),
+                storageAdapter:
+                    createMockStorageAdapter() as unknown as IPaymentRequestStorageAdapter<string>,
+            });
+            return { service, cryptoService, noteComputationService, toField };
+        }
+
+        it("hash and derive from the field-converted owner, never the raw address", async () => {
+            const { service, cryptoService, noteComputationService, toField } =
+                buildStrKeyService();
+            const record = await service.generate({
+                amount: VALID_AMOUNT,
+                tokenId: STRKEY_TOKEN,
+                slots: 2,
+            });
+
+            expect(toField).toHaveBeenCalledWith(STRKEY_OWNER);
+            for (const call of vi.mocked(noteComputationService.computeNoteAddressHash).mock
+                .calls) {
+                expect(call[0]).toBe(OWNER_FIELD);
+            }
+            expect(cryptoService.derivePaymentRequestKeyPair).toHaveBeenCalledWith(
+                MOCK_VIEWING_PRIV_KEY,
+                OWNER_FIELD,
+                record.paymentId,
+            );
+            expect(record.recipientAddress).toBe(STRKEY_OWNER);
+            expect(record.tokenId).toBe(STRKEY_TOKEN);
+        });
+
+        it("reject an EVM tokenId under the chain's own schema", async () => {
+            const { service } = buildStrKeyService();
+            await expect(
+                service.generate({ amount: VALID_AMOUNT, tokenId: VALID_TOKEN }),
+            ).rejects.toThrow(InvalidPaymentRequestParams);
+        });
+
+        it("round-trip a StrKey request through export and import", async () => {
+            const { service } = buildStrKeyService();
+            await service.generate({ amount: VALID_AMOUNT, tokenId: STRKEY_TOKEN, slots: 1 });
+            const exported = service.exportState();
+
+            const { service: restored } = buildStrKeyService();
+            await restored.importState(exported);
+            expect(restored.exportState()).toEqual(exported);
         });
     });
 });

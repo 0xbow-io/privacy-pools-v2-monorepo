@@ -38,6 +38,7 @@ import type {
     ISwapChainAdapter,
     ISwapQuoteProvider,
     ITransactOrchestrator,
+    IRelayedTxConfirmer,
     ITxReceiptWaiter,
     IWitnessPreparationService,
     PreparedTransaction,
@@ -121,6 +122,12 @@ export interface PoolSessionConfig<
      * (`readContract`/`getLogsPaginated`/`getBlockNumber`) it has no use for.
      */
     rpcInteractor: ITxReceiptWaiter<TLog>;
+    /**
+     * Confirms relayer-submitted spends (withdraw, register-and-withdraw, transfer, batch
+     * withdraw) without naming the tx hash to the RPC — see {@link IRelayedTxConfirmer}.
+     * Optional; omitted = wait on the hash via `rpcInteractor`.
+     */
+    relayedTxConfirmer?: IRelayedTxConfirmer<TLog>;
     /** NoteComputationService shared across every sub-session. */
     noteComputationService: INoteComputationService;
     /**
@@ -176,7 +183,7 @@ export interface PoolSessionConfig<
      * default. To get a persistent service, construct it, call `loadFromStorage`, and
      * pass it here — or use a chain-specific builder, which does both.
      */
-    paymentRequestService?: IPaymentRequestService;
+    paymentRequestService?: IPaymentRequestService<TAddress>;
     /**
      * Optional swap-and-deposit quote provider. When provided, enables the
      * `swapAndDeposit` / `prepareSwapAndDeposit` / `executeSwapAndDeposit`

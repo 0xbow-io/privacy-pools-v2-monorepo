@@ -6,6 +6,7 @@ import { amountOf, defineChainE2E, need, randomProtocolKeys } from "../src/inter
 const base = { chainName: "fake" } as ChainE2EDriver;
 const allUnsupported = {
     relayer: "no relayer",
+    privateRelayConfirmation: "no relayer",
     registerAndWithdraw: "no relayer",
     keyRotation: "n/a",
     token: "n/a",
@@ -29,6 +30,7 @@ describe("defineChainE2E", () => {
                     withdrawalQuote: async () => ({}) as never,
                     rerouteFeeCommitment: (data: `0x${string}`) => data,
                     sendUnrelatedTransaction: async () => "0x" as const,
+                    observedRelayedSession: async () => ({}) as never,
                     verifyRelayedRegistration: async () => true,
                     drainedNativeBalance: 0n,
                     keysAtIndex: () => randomProtocolKeys(),

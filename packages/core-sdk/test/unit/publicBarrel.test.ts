@@ -30,12 +30,14 @@ import {
     InvalidPointsInput,
     KEYSTORE_WRITE_ABI,
     liveEpochParams,
+    makePaymentRequestSchemas,
     MAX_INPUTS,
     NativeDestinationDepositUnsupported,
     notePointsForEpoch,
     PaymentRequestBaseError,
     PaymentRequestExpired,
     PaymentRequestNotFoundError,
+    parsePaymentRequest,
     PendingNoteSchema,
     POINTS_COHORT_EDGE_SENTINEL,
     POINTS_DECIMALS,
@@ -43,6 +45,7 @@ import {
     PointsDataUnavailable,
     PoolSessionTransactBaseError,
     SCAN_EXPIRY_GRACE_MS,
+    serializePaymentRequest,
     sleep,
 } from "../../src/external.js";
 
@@ -61,6 +64,15 @@ import {
  * these in a value import does not compile. The assertions below cover the rest.
  */
 describe("public barrel runtime exports", () => {
+    describe("payment-request codec", () => {
+        // A wallet decoding a non-EVM link needs the factory to validate with its own address schema.
+        it("expose the link codec and its schema factory at runtime", () => {
+            for (const fn of [makePaymentRequestSchemas, parsePaymentRequest, serializePaymentRequest]) {
+                expect(typeof fn).toBe("function");
+            }
+        });
+    });
+
     describe("payment-request errors", () => {
         // Value-exported so a caller can discriminate. This is what makes SDK-side expiry
         // enforcement useful at all: without it, "this link lapsed, ask for a new one" is

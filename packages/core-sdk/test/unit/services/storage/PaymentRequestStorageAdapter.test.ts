@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 import type {
     Address,
@@ -102,6 +103,40 @@ describe("PaymentRequestStorageAdapter", () => {
         it("delegate to storage.delete with PAYMENT_REQUEST_STATE key", async () => {
             await adapter.clearState();
             expect(mockStorage.delete).toHaveBeenCalledWith(key);
+        });
+    });
+
+    describe("non-EVM address schema", () => {
+        // Stand-in for stellar-sdk's StellarAddressSchema (core-sdk cannot import it).
+        const StrKeySchema = z.string().regex(/^[GC][A-Z2-7]{55}$/);
+        const OWNER = `G${"A".repeat(55)}`;
+        const STRKEY_STATE = {
+            requests: [
+                {
+                    ...SAMPLE_STATE.requests[0],
+                    noteSecretsMap: Array.from(SAMPLE_STATE.requests[0].noteSecretsMap.entries()),
+                    tokenId: `C${"A".repeat(55)}`,
+                    recipientAddress: OWNER,
+                },
+            ],
+        };
+
+        it("reject StrKey-addressed requests under the default EVM schema", async () => {
+            vi.mocked(mockStorage.get).mockResolvedValue(STRKEY_STATE);
+            await expect(adapter.getState()).rejects.toThrow(InvalidStorageStateError);
+        });
+
+        it("load StrKey-addressed requests when constructed with the chain's address schema", async () => {
+            const strkeyAdapter = new PaymentRequestStorageAdapter<string>(
+                1,
+                mockStorage,
+                OWNER,
+                StrKeySchema,
+            );
+            vi.mocked(mockStorage.get).mockResolvedValue(STRKEY_STATE);
+            const state = await strkeyAdapter.getState();
+            expect(state?.requests[0].recipientAddress).toBe(OWNER);
+            expect(state?.requests[0].noteSecretsMap.size).toBe(1);
         });
     });
 });

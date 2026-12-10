@@ -138,10 +138,13 @@ export class NoteDiscoveryService<TAddress = Address> implements INoteDiscoveryS
     /**
      * @inheritdoc INoteDiscoveryService.scanPaymentRequests
      */
-    scanPaymentRequests(events: NoteEvent[], requests: PaymentRequestRecord[]): DiscoveredNote[] {
+    scanPaymentRequests(
+        events: NoteEvent[],
+        requests: PaymentRequestRecord<TAddress>[],
+    ): DiscoveredNote[] {
         if (events.length === 0 || requests.length === 0) return [];
 
-        const tagMap = new Map<Hex, PaymentRequestRecord>();
+        const tagMap = new Map<Hex, PaymentRequestRecord<TAddress>>();
         for (const r of requests) tagMap.set(r.tag, r);
 
         this.logger?.debug("Built payment-request tag map", {
@@ -256,7 +259,7 @@ export class NoteDiscoveryService<TAddress = Address> implements INoteDiscoveryS
      */
     private processPaymentRequestEvent(
         event: NoteEvent,
-        tagMap: Map<Hex, PaymentRequestRecord>,
+        tagMap: Map<Hex, PaymentRequestRecord<TAddress>>,
     ): DiscoveredNote | null {
         const match = tagMap.get(event.hint);
         if (!match) return null;

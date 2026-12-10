@@ -38,11 +38,13 @@ import { EvmConfigService } from "../../config/evm/evm-config.service";
 import { computeContext } from "./context";
 import { decodeFeeSplit, decodeBatchFeeSplit, encodeWithdrawalFeeSplit } from "./fee_abi";
 import { decodeRelaySwapRouting } from "./swap_routing_abi";
+import { routeDeposit } from "../../quote/evm/relay_gas_budget";
 import { fromRoutingDustRescue } from "./dust_rescue_routing";
 import { DustRescueOrchestratorService, dustRescueCeiling } from "./dust-rescue-orchestrator.service";
 import { DustRescuePricingService } from "./dust-rescue-pricing.service";
 import { DustRescueForwardingService } from "./dust-rescue-forwarding.service";
 import { YieldZapRegistry } from "../../rate_provider/yield_zap_registry";
+import { EvmQuoteService } from "../../quote/evm/evm.quote.service";
 import {
     zEvmRelayWithdrawalRequest,
     zEvmRelayTransferRequest,
@@ -70,7 +72,15 @@ export class EvmRelayService implements ChainedRelayService<ChainType.EVM> {
         private readonly dustRescuePricing: DustRescuePricingService,
         private readonly dustRescueForwarding: DustRescueForwardingService,
         private readonly yieldZapRegistry: YieldZapRegistry,
+        private readonly quoteService: EvmQuoteService,
     ) {}
+
+    /// The committed relayer fee valued in native wei, priced now through the same rate path
+    /// the quote used (EvmQuoteService.feeInNativeWei). EVMChainService refuses to broadcast
+    /// when this is below the transaction's cost (pre-broadcast fee check).
+    private committedFeeInWei(asset: EvmAddress, feeAmount: bigint): Promise<bigint> {
+        return this.quoteService.feeInNativeWei(asset, feeAmount);
+    }
 
     async withdrawal(request: EvmRelayWithdrawalRequest): Promise<EvmRelayWithdrawalResponse> {
         this.logger.info("EVM relay withdrawal.");
@@ -122,6 +132,7 @@ export class EvmRelayService implements ChainedRelayService<ChainType.EVM> {
             data,
             processorAddress,
             minUnderlyingOut,
+            committedFeeWei: await this.committedFeeInWei(request.signedFeeCommitment.asset, feeSplit.feeAmount),
         };
 
         const nativeGas = feeSplit.nativeGas;
@@ -160,6 +171,7 @@ export class EvmRelayService implements ChainedRelayService<ChainType.EVM> {
             noteData,
             data,
             registration,
+            committedFeeWei: await this.committedFeeInWei(request.signedFeeCommitment.asset, feeSplit.feeAmount),
         };
 
         const nativeGas = feeSplit.nativeGas;
@@ -201,6 +213,7 @@ export class EvmRelayService implements ChainedRelayService<ChainType.EVM> {
             noteData,
             data,
             announcement,
+            committedFeeWei: await this.committedFeeInWei(request.signedFeeCommitment.asset, feeSplit.feeAmount),
         };
 
         const nativeGas = feeSplit.nativeGas;
@@ -221,7 +234,7 @@ export class EvmRelayService implements ChainedRelayService<ChainType.EVM> {
 
         const { proof, noteData } = request;
 
-        const { encodedData: data } = await this.extractTransferQuote(request);
+        const { encodedData: data, feeAmount, asset } = await this.extractTransferQuote(request);
 
         this.validateProofContext("transfer", this.configService.processorAddress("transfer"), data, request);
 
@@ -229,6 +242,7 @@ export class EvmRelayService implements ChainedRelayService<ChainType.EVM> {
             proof,
             noteData,
             data,
+            committedFeeWei: await this.committedFeeInWei(asset, feeAmount),
         };
 
         return this.contractService.sdkTransfer(sdkPayload);
@@ -346,7 +360,12 @@ export class EvmRelayService implements ChainedRelayService<ChainType.EVM> {
             throw new BadRequestException(error);
         }
 
-        const payload: EvmRelayBatchSDKPayload = { proofs, transactParams, noteData };
+        const payload: EvmRelayBatchSDKPayload = {
+            proofs,
+            transactParams,
+            noteData,
+            committedFeeWei: await this.committedFeeInWei(commitment.asset, totalFee),
+        };
         const txHash = await this.chainService.simulateAndWriteRelayBatch(
             payload,
             totalNativeGas > 0n ? totalNativeGas : undefined
@@ -513,6 +532,12 @@ export class EvmRelayService implements ChainedRelayService<ChainType.EVM> {
             nativeGas: routing.nativeGas,
             zap,
             b2GasSwap: routing.swapValue > 0n,
+            deposit: routeDeposit(
+                routing.swapCalldata,
+                this.configService.entrypointContractAddress(),
+                this.configService.allowedProcessors()
+            ),
+            committedFeeWei: await this.committedFeeInWei(proofAsset, routing.feeAmount),
         };
 
         const { txHash } = await this.contractService.sdkRelaySwap(payload);
@@ -666,6 +691,8 @@ export class EvmRelayService implements ChainedRelayService<ChainType.EVM> {
     private async extractTransferQuote(request: EvmRelayTransferRequest): Promise<{
         data: FeeSplit;
         encodedData: Bytes;
+        feeAmount: bigint;
+        asset: EvmAddress;
     }> {
         if (request.signedFeeCommitment === undefined) {
             const error = "Fee Commitment is required for private transfer";
@@ -706,6 +733,8 @@ export class EvmRelayService implements ChainedRelayService<ChainType.EVM> {
         return {
             encodedData,
             data,
+            feeAmount: BigInt(feeAmount),
+            asset,
         };
     }
 }

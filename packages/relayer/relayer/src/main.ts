@@ -48,6 +48,16 @@ async function bootstrap() {
     // Opt-in heartbeat alert (packages/relayer/CLAUDE.md §4b): pages Telegram at severity "warn"
     // on every boot. A silent redeploy with no page is a sign the alert path itself is broken.
     logger.error("Relayer started", { alert: true, dedupKey: "relayer.restart" });
+
+    // Termination order (Cloud Run SIGTERM, or SIGINT locally): page at severity "warn" so a redeploy or
+    // platform replacement is visible. Publishing is fire-and-forget, so wait (bounded) for the alert to
+    // reach Pub/Sub before exiting; Cloud Run's SIGTERM grace period is about 10s.
+    for (const signal of ["SIGTERM", "SIGINT"] as const) {
+        process.once(signal, () => {
+            logger.warn(`Relayer received ${signal}`, { alert: true, dedupKey: "relayer.shutdown" });
+            void flushAlerts().finally(() => process.exit(0));
+        });
+    }
 }
 bootstrap().catch(async (e) => {
     console.error(e);

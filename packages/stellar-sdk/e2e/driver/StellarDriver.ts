@@ -20,6 +20,7 @@ import type {
     E2EActor,
     E2EYieldAsset,
     E2EYieldSessions,
+    ObservedSession,
     ProtocolKeys,
     RelayedSessionOptions,
     SelectedQuote,
@@ -48,7 +49,7 @@ import { createActor, keysAtIndex, mintClassicAsset, mintMockToken } from "../ha
 import { balanceOf, captureFromBlock, FEE_CEILING, settleFinality } from "../harness/chain.js";
 import type { E2EContext } from "../harness/context.js";
 import { e2eContext } from "../harness/context.js";
-import { relayedSession, relayerClient, selfSubmitSession } from "../harness/sessions.js";
+import { observedRelayedSession, relayedSession, relayerClient, selfSubmitSession } from "../harness/sessions.js";
 import { fundViaFriendbot } from "../network.js";
 
 /** Stroops as the decimal XLM string classic operations take. */
@@ -163,6 +164,7 @@ export class StellarDriver implements ChainE2EDriver {
             selfSubmit: (actor) => selfSubmitSession(ctx, actor as Actor),
             selfSubmitWithUnreachableRpc: (actor) =>
                 selfSubmitSession({ ...ctx, network: { ...ctx.network, rpcUrl: "http://127.0.0.1:1" } }, actor as Actor),
+            persisted: (actor, dirPath) => selfSubmitSession(ctx, actor as Actor, { persistentStorageDir: dirPath }),
         };
     }
 
@@ -173,6 +175,10 @@ export class StellarDriver implements ChainE2EDriver {
 
     relayedSession(actor: E2EActor, options?: RelayedSessionOptions): Promise<ConformanceSession> {
         return relayedSession(this.ctx, actor as Actor, options);
+    }
+
+    observedRelayedSession(actor: E2EActor): Promise<ObservedSession> {
+        return observedRelayedSession(this.ctx, actor as Actor);
     }
 
     async createActor(name: string, options: { funded?: boolean; signed?: boolean } = {}): Promise<Actor> {

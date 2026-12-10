@@ -1,5 +1,4 @@
 import type {
-    Address,
     ChainSessionBuildContext,
     ChainSessionExtensions,
     ICryptoService,
@@ -89,14 +88,20 @@ export function createStellarPoolSession(
 ): StellarPoolSession {
     const logger = deps?.logger;
 
+    const addressFieldConverter =
+        config.addressFieldConverter ?? new StellarAddressFieldConverter();
+    const addressSchema = config.addressSchema ?? StellarAddressSchema;
+
+    // The payment-request subsystem is generic over TAddress: the StrKey owner reaches the
+    // Poseidon and HKDF layers only through the same field converter deposits and transfers use,
+    // and persisted requests (`C…` token, `G…` recipient) validate against the Stellar schema.
     const paymentRequestService =
         config.paymentRequestService ??
-        new PaymentRequestService(
+        new PaymentRequestService<StellarAddress>(
             {
-                // IPaymentRequestService stays concretely EVM-shaped by design (see
-                // PoolSessionDeposit's own class doc) — same documented EVM-only-boundary cast
-                // as PaymentRequestStorageAdapter below.
-                ownerAddress: config.ownerAddress as Address,
+                ownerAddress: config.ownerAddress,
+                addressFieldConverter,
+                addressSchema,
                 // PaymentRequestService only uses ICryptoService's chain-agnostic members, never
                 // `deriveKeysFromSignature` — same documented EVM-only-boundary cast core-sdk's
                 // own PoolSessionFactory.create uses for its equivalent `genericCryptoService`.
@@ -104,15 +109,11 @@ export function createStellarPoolSession(
                 hashService: config.hashService,
                 noteComputationService: config.noteComputationService,
                 keystoreManager: config.keystoreManager,
-                // PaymentRequestStorageAdapter is concretely EVM-shaped (numeric chainId,
-                // case-folds ownerAddress via .toLowerCase() — harmless for a StrKey, which has
-                // no case-insensitive alias, just an unusual-looking but stable storage key).
-                // Not yet genericized; same documented EVM-only-boundary pattern used throughout
-                // PoolSessionFactory.create for still-EVM-only sessions.
-                storageAdapter: new PaymentRequestStorageAdapter(
+                storageAdapter: new PaymentRequestStorageAdapter<StellarAddress>(
                     config.chainId,
                     new InMemoryStorageService(),
-                    config.ownerAddress as unknown as Address,
+                    config.ownerAddress,
+                    addressSchema,
                 ),
             },
             { logger },
@@ -125,8 +126,7 @@ export function createStellarPoolSession(
                 config.preparedTxVerifier ??
                 new StellarPreparedTxVerifier({ networkPassphrase: config.networkPassphrase }),
             payoutRoutingCodec: config.payoutRoutingCodec ?? new StellarPayoutRoutingCodec(),
-            addressFieldConverter:
-                config.addressFieldConverter ?? new StellarAddressFieldConverter(),
+            addressFieldConverter,
             addressEqualityComparator:
                 config.addressEqualityComparator ?? new StellarAddressEqualityComparator(),
             contextHashService: config.contextHashService ?? new StellarContextHashService(),
@@ -138,7 +138,7 @@ export function createStellarPoolSession(
                     rpcInteractor: config.rpcInteractor as unknown as IStellarRPCInteractor,
                     sourceAddress: config.ownerAddress,
                 }),
-            addressSchema: config.addressSchema ?? StellarAddressSchema,
+            addressSchema,
             emptyAddress: config.emptyAddress ?? (STELLAR_EMPTY_ADDRESS as StellarAddress),
             paymentRequestService,
             buildChainExtensions: (ctx) => buildStellarYieldExtensions(config, ctx),

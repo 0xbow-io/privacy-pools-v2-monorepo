@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { beforeAll, describe, expect, it } from "vitest";
 
 import type { Hex } from "@privacy-pools-v2/core-sdk";
@@ -98,6 +102,35 @@ export function discoverySuite(chain: ChainE2E): void {
                 await expect(bobSession.importAccount(await session.exportAccount())).rejects.toThrow(
                     AccountExportMismatch,
                 );
+            });
+        });
+
+        describe("persistent storage", () => {
+            it("load the notes a session saved into a fresh session on the same storage, without scanning", async () => {
+                // Validating the reloaded state with another chain's address format would make the
+                // second build throw InvalidStorageStateError (as Stellar's did with the EVM schema).
+                const dirPath = mkdtempSync(join(tmpdir(), "e2e-note-storage-"));
+                try {
+                    const writer = await driver.sessions.persisted(alice, dirPath);
+                    const prepared = await writer.prepareDeposit({
+                        tokenId: driver.assets.native.id,
+                        value: amountOf(driver.assets.native, 10),
+                    });
+                    await writer.executeDeposit(prepared);
+                    // A deposit adds its note in memory; the session writes it out on its next flush
+                    // (a sync, a spend). An app syncs before it closes, so do the same here.
+                    await writer.discoverNotes({ fromBlock });
+                    const saved = await known(writer);
+                    expect(saved.map((n) => n.commitment)).toContain(prepared.pendingNote.commitment);
+
+                    const reloaded = await driver.sessions.persisted(alice, dirPath);
+
+                    expect((await known(reloaded)).map((n) => [n.commitment, n.status])).toEqual(
+                        saved.map((n) => [n.commitment, n.status]),
+                    );
+                } finally {
+                    rmSync(dirPath, { recursive: true, force: true });
+                }
             });
         });
 

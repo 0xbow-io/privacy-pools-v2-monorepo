@@ -111,6 +111,10 @@ export class EvmConfigService {
         return this.chain.relayGasCapMultiplier();
     }
 
+    relayGasBudgets() {
+        return this.chain.relayGasBudgets();
+    }
+
     quoteExpirationMs() {
         return this.chain.quoteExpirationMs();
     }

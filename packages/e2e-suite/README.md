@@ -42,6 +42,7 @@ added to the suite later therefore reaches every chain; a chain that is not read
 | Capability | Members the driver must provide | Suites/groups it gates |
 |---|---|---|
 | `relayer` | `relayerUrl`, `relayedSession`, `withdrawalQuote`, `rerouteFeeCommitment`, `sendUnrelatedTransaction` | relayed withdraw, batch withdraw, relayer faults |
+| `privateRelayConfirmation` | `observedRelayedSession` | relay privacy: relayed spends confirmed without looking up the relayer's tx hash; the relayer-faults "unrelated hash" rung expects a failure instead of a receipt |
 | `registerAndWithdraw` | `verifyRelayedRegistration` | gasless register-and-withdraw, relayed-registration signing |
 | `keyRotation` | `keysAtIndex` | revocable-key rotation and discovery |
 | `token` | `tokenAsset`, `mint` | non-native token deposits / spends |
@@ -130,6 +131,7 @@ it up from there.
 | `ragequit` | `ragequit.ts` | — |
 | `paymentRequests` | `paymentRequests.ts` | `paymentRequests` |
 | `relayerFaults` | `relayerFaults.ts` | `relayer`; group: `batchRelay` |
+| `relayPrivacy` | `relayPrivacy.ts` | `relayer`, `privateRelayConfirmation`; group: `batchRelay` |
 | `yield` | `yield.ts` | `yield`; the whole ladder once per `yieldNative` / `yieldToken`, relayed groups also `relayer` |
 
 The yield ladder runs once per underlying kind because the two take different paths at both edges: a native deposit

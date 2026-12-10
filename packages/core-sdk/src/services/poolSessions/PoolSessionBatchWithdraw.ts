@@ -5,6 +5,7 @@ import type {
     ILogger,
     INoteManager,
     IPoolSessionBatchWithdraw,
+    IRelayedTxConfirmer,
     IRelayerInteractor,
     ITxReceiptWaiter,
     PoolSessionBatchWithdrawConfig,
@@ -24,6 +25,7 @@ import {
     MAX_INPUTS,
     NoteStatus,
     RelayerRequestFailed,
+    relayAndAwaitReceipt,
     selectNotesForFullWithdraw,
 } from "../../internal.js";
 
@@ -52,6 +54,7 @@ export class PoolSessionBatchWithdraw<
     private readonly noteManager: INoteManager<TAddress>;
     private readonly relayerInteractor: IRelayerInteractor<TAddress>;
     private readonly rpcInteractor: ITxReceiptWaiter<TLog>;
+    private readonly relayedTxConfirmer?: IRelayedTxConfirmer<TLog>;
     private readonly logger?: ILogger;
 
     constructor(
@@ -62,6 +65,7 @@ export class PoolSessionBatchWithdraw<
         this.noteManager = config.noteManager;
         this.relayerInteractor = config.relayerInteractor;
         this.rpcInteractor = config.rpcInteractor;
+        this.relayedTxConfirmer = config.relayedTxConfirmer;
         this.logger = deps?.logger;
     }
 
@@ -141,17 +145,20 @@ export class PoolSessionBatchWithdraw<
         // Recheck expiry here too: the quote may lapse during proof generation.
         assertFeeCommitmentLive(quote.feeCommitment.expiration);
 
-        const txHash = await this.relayerInteractor.relayBatchWithdrawal(relayerInfo, {
-            items: items.map((item) => ({
-                proof: item.proof,
-                noteData: item.noteData,
-                inputNullifierNumber: item.inputNullifierNumber,
-                outputCommitmentNumber: item.outputCommitmentNumber,
-            })),
-            signedBatchFeeCommitment: quote.feeCommitment,
-        });
-
-        const txReceipt = await this.rpcInteractor.waitForTransactionReceipt(txHash);
+        const txReceipt = await relayAndAwaitReceipt(
+            { rpcInteractor: this.rpcInteractor, relayedTxConfirmer: this.relayedTxConfirmer },
+            spentNullifiers,
+            () =>
+                this.relayerInteractor.relayBatchWithdrawal(relayerInfo, {
+                    items: items.map((item) => ({
+                        proof: item.proof,
+                        noteData: item.noteData,
+                        inputNullifierNumber: item.inputNullifierNumber,
+                        outputCommitmentNumber: item.outputCommitmentNumber,
+                    })),
+                    signedBatchFeeCommitment: quote.feeCommitment,
+                }),
+        );
 
         if (!txReceipt.status) return txReceipt;
 

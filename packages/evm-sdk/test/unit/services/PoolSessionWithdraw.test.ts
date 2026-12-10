@@ -123,6 +123,10 @@ function createMockCore(
         ownerAddress: VALID_OWNER,
         poolAddress: VALID_POOL,
         warmMerkleCaches: vi.fn(async () => undefined),
+        // Stand-in: one change note per input, plus a recipient note each for transfers.
+        previewOutputCount: vi.fn((inputs: unknown[], _amount: unknown, withRecipient: boolean) =>
+            withRecipient ? 2 * inputs.length : inputs.length,
+        ),
         prepareTransact,
         submit: vi.fn(async () => "0x1" as Hash),
         persistNoteUpdates: vi.fn(),
@@ -419,6 +423,40 @@ describe("PoolSessionWithdraw", () => {
                 );
                 expect(result.relayerOptions).toHaveLength(1);
                 expect(result.relayerOptions[0]?.extraGas).toBe(true);
+            });
+
+            // The relayer prices gas per input note (~250k each beyond the first); a quote
+            // that under-declares the proof's inputs is refused at relay time.
+            it("declare the number of input notes on every relayer quote request", async () => {
+                await service.prepareWithdraw(validParams);
+                expect(relayerInteractor.getWithdrawalQuote).toHaveBeenCalledWith(
+                    relayer,
+                    expect.objectContaining({ inputs: validParams.inputCommitments.length }),
+                );
+
+                vi.mocked(relayerInteractor.getWithdrawalQuote).mockClear();
+                const twoInputs = { ...validParams, inputCommitments: [MOCK_COMMITMENT_1, MOCK_COMMITMENT_1] };
+                await service.prepareWithdraw(twoInputs).catch(() => undefined); // only the quote request matters
+                expect(relayerInteractor.getWithdrawalQuote).toHaveBeenCalledWith(
+                    relayer,
+                    expect.objectContaining({ inputs: 2 }),
+                );
+            });
+
+            // Output notes are priced too (~135k each beyond the base shape): the count comes
+            // from the orchestrator's preview, the same rule prepareTransact builds outputs with.
+            it("declare the orchestrator's previewed output count on the quote request", async () => {
+                vi.mocked(service["core"].previewOutputCount).mockReturnValue(3);
+                await service.prepareWithdraw(validParams);
+                expect(service["core"].previewOutputCount).toHaveBeenCalledWith(
+                    validParams.inputCommitments,
+                    expect.anything(),
+                    false,
+                );
+                expect(relayerInteractor.getWithdrawalQuote).toHaveBeenCalledWith(
+                    relayer,
+                    expect.objectContaining({ inputs: 1, outputs: 3 }),
+                );
             });
 
             it("request no top-up by default and mark the options as not requested", async () => {

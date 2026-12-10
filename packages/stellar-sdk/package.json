@@ -1,6 +1,6 @@
 {
   "name": "@privacy-pools-v2/stellar-sdk",
-  "version": "1.0.1",
+  "version": "1.2.0",
   "private": true,
   "description": "Privacy Pools V2 Stellar-specific SDK — Soroban/Freighter-backed chain adapters and pool sessions built on @privacy-pools-v2/core-sdk",
   "license": "MIT",

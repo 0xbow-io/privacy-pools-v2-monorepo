@@ -782,6 +782,11 @@ describe("PoolSessionReshieldCrosschain", () => {
             expect(quoteCall.fallbackAddress).toBe(VALID_FALLBACK);
         });
 
+        it("declare the input-note count on the preliminary quote when notes are given", async () => {
+            await service.estimateReshieldCrosschainAmount({ ...estimateParams(), inputCommitments: ["0x01", "0x02", "0x03"] as Hash[] });
+            expect(vi.mocked(relayerInteractor.getSwapQuote).mock.calls[0][1].inputs).toBe(3);
+        });
+
         it("default dustRecipient to the relayer address", async () => {
             await service.estimateReshieldCrosschainAmount(estimateParams());
 
@@ -1035,6 +1040,13 @@ describe("PoolSessionReshieldCrosschain", () => {
                 }),
             );
         }
+
+        it("declare the same input-note count on every relayer quote of the flow", async () => {
+            await service.prepareReshieldCrosschainQuote(quoteParams({ inputCommitments: ["0x01", "0x02", "0x03"] as Hash[] }));
+            const calls = vi.mocked(relayerInteractor.getSwapQuote).mock.calls;
+            expect(calls.length).toBeGreaterThanOrEqual(2);
+            for (const [, q] of calls) expect(q.inputs).toBe(3);
+        });
 
         it("reject a quote whose target or approval spender is the swap executor", async () => {
             for (const field of ["transactionTo", "approvalAddress"] as const) {
