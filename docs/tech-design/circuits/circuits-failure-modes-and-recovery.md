@@ -284,6 +284,17 @@ Merkle proof. The `BinaryMerkleRoot` template from zk-kit computes `root = 0` wh
     - Cooperation with chain analysis providers
 - Recovery Path(s): ASP revokes the label. Remaining funds with that label can only exit via Ragequit (reveals label, enables tracing). Per-label conservation ensures other users' funds are unaffected.
 
+### FM19: A Label's First Association Set Narrows Down Its Deposit
+
+- **Description:** The recipient of a note learns its `label` and can compute the leaf `Poseidon(label)`. Every association set is announced on-chain (`ASPRootUpdated`) with the IPFS CID of its leaves, so old sets stay readable. The first set that holds the leaf was published soon after the label was registered. If sets are published after almost every deposit, few deposits fit in the time before it, and their `Deposited` events name the depositor. The `depositSecret` still prevents computing the deposit from the label. It does not hide the time.
+- **Risk Assessment:** Medium impact (sender privacy towards recipients, no fund loss) / High likelihood while deposits are rare
+- **Mitigations:**
+    1. ASP: publish sets on a fixed schedule, or once a minimum number of new deposits is waiting, instead of after each deposit. The price is a longer wait before the first spend.
+    2. Wallets: tell users that a recipient may be able to find their deposit, so the depositing address should not identify them. Waiting before the payment does not help, because the old sets remain.
+    3. Registering the label later than the deposit helps only if many users do it. A deposit without an inline registration stands out.
+- **Detection:** Count the depositors between two consecutive `ASPRootUpdated` events. On BNB Chain, from November 25 to December 25, 2026, 82 published sets approved 83 deposits. 68 of the 83 deposits were made by the only depositor between two sets, and no deposit shared that time with more than two other depositors.
+- **Recovery Path(s):** None for sets that are already published.
+
 ### Generic items we need to take into account:
 
 - [x]  Check this box to confirm that these items have been considered and updated if necessary.

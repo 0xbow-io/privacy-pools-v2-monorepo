@@ -51,6 +51,8 @@ This protocol solves the problem by moving the `label` computation from public s
 
 This creates a one-way cryptographic function. The on-chain `Deposit` event is associated with a `commitment`, but provides no information about the underlying `label`. When a sender later shares the `label` with a recipient, the recipient has no cryptographic means to reverse the calculation and discover the original public `commitment`. This mechanism is the key to preserving sender privacy from recipients.
 
+This covers the computation, not the timing. A recipient can look for the first published association set that contains the label's leaf, and that set can narrow down the deposit (see [FM19](circuits/circuits-failure-modes-and-recovery.md#fm19-a-labels-first-association-set-narrows-down-its-deposit)).
+
 <aside>
 🦺
 
