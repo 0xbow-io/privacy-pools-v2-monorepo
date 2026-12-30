@@ -83,6 +83,14 @@ export interface DepositParams<TAddress = Address> {
     tokenId: TAddress;
     /** Amount in the token's smallest unit. */
     value: Hex;
+    /**
+     * When true, skips the ERC-20 `allowance(owner, entrypoint)` RPC query and returns
+     * `approvalTxs: []`. Used by higher-level routers (such as `PoolSessionYieldDeposit`)
+     * that re-target the prepared proof at a router and plan funding/approvals for the
+     * underlying asset separately, avoiding a discarded user-identifying `allowance` read
+     * on the share token.
+     */
+    skipApprovalCheck?: boolean;
 }
 
 /**

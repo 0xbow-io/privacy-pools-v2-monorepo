@@ -146,7 +146,7 @@ export class PoolSessionDeposit<
             throw new InvalidDepositParams(validatedParams.error.issues[0].message);
         }
 
-        const { tokenId, value } = params;
+        const { tokenId, value, skipApprovalCheck } = params;
         const noteSecret = this.cryptoService.generateSecret();
 
         const noteAddressHash = this.noteComputationService.computeNoteAddressHash(
@@ -159,6 +159,7 @@ export class PoolSessionDeposit<
         const result = await this.prepareDepositInternal({
             tokenId,
             value,
+            skipApprovalCheck,
             noteAddressHash,
             noteSecret,
             publicViewingKey: viewingKeyPair.publicKey,
@@ -395,7 +396,9 @@ export class PoolSessionDeposit<
             msgValue,
             tokenId,
         );
-        const approvalTxs = await this.buildApprovalTxs(tokenId, value, assetConfig.vettingFeeBPS);
+        const approvalTxs = params.skipApprovalCheck
+            ? []
+            : await this.buildApprovalTxs(tokenId, value, assetConfig.vettingFeeBPS);
 
         this.logger?.info("Deposit prepared", { commitment, label });
 
@@ -443,6 +446,7 @@ export class PoolSessionDeposit<
             return {
                 tokenId: params.tokenId,
                 value: params.value,
+                skipApprovalCheck: params.skipApprovalCheck,
                 noteAddressHash: params.noteAddressHash,
                 noteData: params.noteData,
                 depositSecret: params.depositSecret,
@@ -483,6 +487,7 @@ export class PoolSessionDeposit<
                 return {
                     tokenId: params.tokenId,
                     value: params.value,
+                    skipApprovalCheck: params.skipApprovalCheck,
                     noteAddressHash,
                     noteSecret,
                     ownerAddress: discoveryData.evmAddress,
@@ -492,6 +497,7 @@ export class PoolSessionDeposit<
             return {
                 tokenId: params.tokenId,
                 value: params.value,
+                skipApprovalCheck: params.skipApprovalCheck,
                 noteAddressHash,
                 noteSecret,
                 publicViewingKey: resolved.publicViewingKey,
@@ -502,6 +508,7 @@ export class PoolSessionDeposit<
         return {
             tokenId: params.tokenId,
             value: params.value,
+            skipApprovalCheck: params.skipApprovalCheck,
             noteAddressHash: discoveryData.noteAddressHash,
             noteSecret: discoveryData.noteSecret,
             publicViewingKey: discoveryData.publicViewingKey,

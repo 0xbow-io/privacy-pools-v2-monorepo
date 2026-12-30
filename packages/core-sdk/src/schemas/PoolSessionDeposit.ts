@@ -16,6 +16,7 @@ export function makePoolSessionDepositSchemas<TAddress>(addressSchema: z.ZodType
     const depositParamsSchema = z.object({
         tokenId: addressSchema,
         value: HexSchema,
+        skipApprovalCheck: z.boolean().optional(),
     });
 
     const depositForDiscoveryDataSchema = z.union([

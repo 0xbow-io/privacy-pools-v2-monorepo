@@ -120,6 +120,7 @@ describe("PoolSessionYieldDeposit", () => {
             expect(deposit.prepareDeposit).toHaveBeenCalledWith({
                 tokenId: DEP.ppUSDC,
                 value: bigintToHex(SHARES),
+                skipApprovalCheck: true,
             });
         });
 
@@ -240,6 +241,7 @@ describe("PoolSessionYieldDeposit", () => {
             expect(deposit.prepareDepositFor).toHaveBeenCalledWith({
                 tokenId: DEP.ppUSDC,
                 value: bigintToHex(SHARES),
+                skipApprovalCheck: true,
                 noteAddressHash: NOTE_ADDRESS_HASH,
                 noteData: undefined,
                 depositSecret: undefined,
@@ -256,6 +258,7 @@ describe("PoolSessionYieldDeposit", () => {
             expect(deposit.prepareDepositFor).toHaveBeenCalledWith({
                 tokenId: DEP.ppUSDC,
                 value: bigintToHex(SHARES),
+                skipApprovalCheck: true,
                 discoveryData,
             });
         });
