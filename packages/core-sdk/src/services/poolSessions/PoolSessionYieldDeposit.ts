@@ -153,9 +153,12 @@ export class PoolSessionYieldDeposit<
         const sharesValue = this.parseShareValue(params.value);
 
         // Build the STANDARD share-token deposit proof; its transaction targets the pool.
+        // Skip the share-token allowance check because `prepareYieldDepositInternal` re-targets
+        // the deposit at `PPRouter` and plans underlying funding separately via `planDepositFunding`.
         const prep = await this.deposit.prepareDeposit({
             tokenId: this.deployment.shareToken,
             value: bigintToHex(sharesValue),
+            skipApprovalCheck: true,
         });
         return this.prepareYieldDepositInternal(prep, sharesValue, params);
     }
@@ -175,6 +178,7 @@ export class PoolSessionYieldDeposit<
             ? await this.deposit.prepareDepositFor({
                   tokenId: this.deployment.shareToken,
                   value: bigintToHex(sharesValue),
+                  skipApprovalCheck: true,
                   noteAddressHash: params.noteAddressHash,
                   noteData: params.noteData,
                   depositSecret: params.depositSecret,
@@ -182,6 +186,7 @@ export class PoolSessionYieldDeposit<
             : await this.deposit.prepareDepositFor({
                   tokenId: this.deployment.shareToken,
                   value: bigintToHex(sharesValue),
+                  skipApprovalCheck: true,
                   discoveryData: params.discoveryData,
               });
 

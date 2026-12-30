@@ -514,6 +514,17 @@ describe("PoolSessionDeposit", () => {
             expect(BigInt(result.depositTx.value)).toBe(0n);
         });
 
+        it("skips ERC-20 getAllowance RPC call when skipApprovalCheck is true", async () => {
+            const result = await service.prepareDeposit({
+                ...validParams,
+                skipApprovalCheck: true,
+            });
+
+            expect(config.entrypointInteractor.getAllowance).not.toHaveBeenCalled();
+            expect(result.approvalTxs).toEqual([]);
+            expect(result.approvalTx).toBeNull();
+        });
+
         it("reject disabled asset with AssetNotEnabled", async () => {
             config.entrypointInteractor = createMockEntrypointInteractor(
                 async () => DISABLED_ASSET_CONFIG,
