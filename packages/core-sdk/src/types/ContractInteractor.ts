@@ -35,7 +35,7 @@ export interface ContractInteractorReadDependencies {
 export interface LeafCacheSeed {
     /** Leaves scanned up to and including this block. */
     toBlock: bigint;
-    /** Leaves, index-aligned with the live `getKeystoreLeaves()`/`getStateLeaves()` result. */
+    /** Leaves, index-aligned with the live `getKeystoreLeaves()`/`getStateLeaves()` result. Any hex width is accepted; they are stored as 32 bytes. */
     leaves: Hash[];
 }
 

@@ -409,6 +409,28 @@ describe("KeystoreInteractor", () => {
             expect(getLogs).not.toHaveBeenCalled();
         });
 
+        it("store seed leaves as 32-byte hex", async () => {
+            mockRPC = createMockRPC({ getLogs: vi.fn(async () => []) });
+            mockRPC.getBlockNumber = vi.fn(async () => "0x5");
+            interactor = createEvmKeystoreInteractor(
+                { rpcInteractor: mockRPC, contractAddress: VALID_ADDRESS },
+                { seed: { toBlock: 5n, leaves: ["0xAaa"] } },
+            );
+
+            expect(await interactor.getKeystoreLeaves()).toEqual([
+                "0x0000000000000000000000000000000000000000000000000000000000000aaa",
+            ]);
+        });
+
+        it("throw InvalidLeaves when a seed leaf is not hex", () => {
+            expect(() =>
+                createEvmKeystoreInteractor(
+                    { rpcInteractor: mockRPC, contractAddress: VALID_ADDRESS },
+                    { seed: { toBlock: 5n, leaves: ["123" as Hash] } },
+                ),
+            ).toThrow("Seed leaf 0");
+        });
+
         it("a seed makes getKeystoreLeaves a delta-fetch from seed.toBlock + 1", async () => {
             const getLogs = vi.fn(async () => [
                 {

@@ -61,7 +61,9 @@ export class MerkleService implements IMerkleService {
 
         const tree = this.generateTree(validatedLeaves.data);
 
-        const leafIndex = tree.indexOf(validatedLeaf.data);
+        // Compare values, not text: `0xa` and `0x00…0a` are the same leaf.
+        const target = BigInt(validatedLeaf.data);
+        const leafIndex = validatedLeaves.data.findIndex((entry) => BigInt(entry) === target);
         if (leafIndex === -1) {
             throw new LeafNotFound(`Leaf ${validatedLeaf.data} not found in tree`);
         }

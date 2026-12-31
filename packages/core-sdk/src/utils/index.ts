@@ -1,5 +1,6 @@
 export { PinoLogger } from "./PinoLogger.js";
 export { bigintToHex } from "./BigInt.js";
+export { normalizeSeedLeaves } from "./SeedLeaves.js";
 export { sleep } from "./sleep.js";
 export { groupByLabel } from "./groupByLabel.js";
 export { decodeNoteData, encodeNoteData } from "./NoteDataCodec.js";

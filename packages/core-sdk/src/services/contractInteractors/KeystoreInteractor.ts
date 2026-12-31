@@ -16,6 +16,7 @@ import {
     InvalidAddressArgument,
     InvalidContractResult,
     InvalidHashArgument,
+    normalizeSeedLeaves,
 } from "../../internal.js";
 
 interface KeystoreInteractorConfig<TTx, TAddress> {
@@ -70,7 +71,7 @@ export class KeystoreInteractor<TTx = PreparedTransaction, TAddress = Address>
         this.deploymentBlock = config.deploymentBlock;
         this.addressSchema = config.addressSchema;
         if (deps?.seed) {
-            this.cachedLeaves = deps.seed.leaves.slice();
+            this.cachedLeaves = normalizeSeedLeaves(deps.seed.leaves);
             this.cachedToBlock = deps.seed.toBlock;
         }
     }
