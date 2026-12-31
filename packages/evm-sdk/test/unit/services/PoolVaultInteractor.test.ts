@@ -275,6 +275,29 @@ describe("PoolVaultInteractor", () => {
             expect(getLogsPaginated).not.toHaveBeenCalled();
         });
 
+        it("store seed leaves as 32-byte hex", async () => {
+            mockRPC = createMockRPC();
+            mockRPC.getLogsPaginated = vi.fn(async () => []);
+            mockRPC.getBlockNumber = vi.fn(async () => "0x5");
+            interactor = createEvmPoolVaultInteractor(
+                { rpcInteractor: mockRPC, contractAddress: VALID_ADDRESS },
+                { seed: { toBlock: 5n, leaves: ["0xAaa"] } },
+            );
+
+            expect(await interactor.getStateLeaves()).toEqual([
+                "0x0000000000000000000000000000000000000000000000000000000000000aaa",
+            ]);
+        });
+
+        it("throw InvalidLeaves when a seed leaf is not hex", () => {
+            expect(() =>
+                createEvmPoolVaultInteractor(
+                    { rpcInteractor: mockRPC, contractAddress: VALID_ADDRESS },
+                    { seed: { toBlock: 5n, leaves: ["123" as Hash] } },
+                ),
+            ).toThrow("Seed leaf 0");
+        });
+
         it("a seed makes getStateLeaves a delta-fetch from seed.toBlock + 1", async () => {
             const getLogsPaginated = vi.fn(async () => [
                 {

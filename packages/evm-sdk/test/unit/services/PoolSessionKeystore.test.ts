@@ -521,6 +521,22 @@ describe("PoolSessionKeystore", () => {
             );
         });
 
+        it("find the current leaf when the interactor writes it without leading zeros", async () => {
+            const config = configWithRotationStubs();
+            (config.hashService.hash as ReturnType<typeof vi.fn>)
+                .mockReset()
+                .mockReturnValueOnce(MOCK_NULLIFYING_KEY_HASH)
+                .mockReturnValueOnce(`0x${"a".padStart(64, "0")}`)
+                .mockReturnValueOnce(MOCK_NULLIFYING_KEY_HASH)
+                .mockReturnValueOnce(`0x${"a".padStart(64, "0")}`);
+            (
+                config.keystoreInteractor.getKeystoreLeaves as ReturnType<typeof vi.fn>
+            ).mockResolvedValue(["0xa"]);
+
+            const session = new PoolSessionKeystore(config);
+            await expect(session.rotateRevocableKey(ROTATION_CONFIG)).resolves.toBeDefined();
+        });
+
         it("encode updateAuthPolicy with old/new digests and the keystore inclusion proof", async () => {
             const config = configWithRotationStubs();
             const session = new PoolSessionKeystore(config);

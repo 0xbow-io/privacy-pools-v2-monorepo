@@ -2,6 +2,10 @@
 
 All notable changes to `@privacy-pools-v2/core-sdk` are documented in this file.
 
+## Unreleased
+
+- A leaf written without its leading zeros (`0xa` for `0x00…0a`) is found again: `MerkleService.generateMerkleProof` compares leaves by value, and `keystoreLeafCacheSeed` / `stateLeafCacheSeed` leaves are stored as 32-byte hex. Before, a seed built with such leaves was accepted and the withdrawal then failed with `LeafNotFound`. Rotating a revocable key also finds the current keystore leaf by value. A seed leaf that is not 0x-prefixed hex, or is not below the BN254 modulus, now throws `InvalidLeaves`.
+
 ## 1.0.2 — 2026-10-20
 
 - `NativeDestinationDepositUnsupported` is now a runtime export of the public barrel. It was exported type-only, so it was `undefined` in the built dist and an `instanceof` check against it was always false. A test now fails if any error class under `src/errors/` is not a runtime export.

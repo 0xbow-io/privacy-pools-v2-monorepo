@@ -15,7 +15,12 @@ import type {
     TransactParams,
     TxLog,
 } from "../../internal.js";
-import { bigintToHex, HexSchema, InvalidHashArgument } from "../../internal.js";
+import {
+    bigintToHex,
+    HexSchema,
+    InvalidHashArgument,
+    normalizeSeedLeaves,
+} from "../../internal.js";
 
 interface PoolVaultInteractorConfig<TTx, TAddress, TProof, TLog> {
     adapter: IPoolVaultChainAdapter<TTx, TAddress, TProof, TLog>;
@@ -73,7 +78,7 @@ export class PoolVaultInteractor<
         this.adapter = config.adapter;
         this.deploymentBlock = config.deploymentBlock;
         if (deps?.seed) {
-            this.cachedLeaves = deps.seed.leaves.slice();
+            this.cachedLeaves = normalizeSeedLeaves(deps.seed.leaves);
             this.cachedToBlock = deps.seed.toBlock;
         }
     }

@@ -89,6 +89,15 @@ describe("MerkleService", () => {
             );
         });
 
+        it("find a leaf whatever its leading zeros or letter case", async () => {
+            const padded = `0x${"a".padStart(64, "0")}` as Hex;
+            const other = `0x${"b".padStart(64, "0")}` as Hex;
+
+            expect((await merkleService.generateMerkleProof([other, padded], "0xa")).index).toBe(1);
+            expect((await merkleService.generateMerkleProof([other, "0xa"], padded)).index).toBe(1);
+            expect((await merkleService.generateMerkleProof([other, "0xA"], "0xa")).index).toBe(1);
+        });
+
         it("handle a single-leaf tree", async () => {
             const leaves: Hex[] = ["0xabc"];
             const proof = await merkleService.generateMerkleProof(leaves, "0xabc");
