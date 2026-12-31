@@ -589,7 +589,9 @@ export class PoolSessionKeystore<
         );
 
         const leaves = await this.keystoreInteractor.getKeystoreLeaves();
-        if (!leaves.includes(oldKeystoreLeaf)) {
+        // Compare values, not text: an injected interactor may return leaves without leading zeros.
+        const target = BigInt(oldKeystoreLeaf);
+        if (!leaves.some((leaf) => BigInt(leaf) === target)) {
             throw new CurrentLeafNotFound(oldKeystoreLeaf);
         }
 

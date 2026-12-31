@@ -431,6 +431,18 @@ describe("KeystoreInteractor", () => {
             ).toThrow("Seed leaf 0");
         });
 
+        it.each([
+            "0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001",
+            `0x01${"00".repeat(32)}`,
+        ] as Hash[])("throw InvalidLeaves when a seed leaf is not a field element: %s", (leaf) => {
+            expect(() =>
+                createEvmKeystoreInteractor(
+                    { rpcInteractor: mockRPC, contractAddress: VALID_ADDRESS },
+                    { seed: { toBlock: 5n, leaves: [leaf] } },
+                ),
+            ).toThrow("Seed leaf 0: not a BN254 field element");
+        });
+
         it("a seed makes getKeystoreLeaves a delta-fetch from seed.toBlock + 1", async () => {
             const getLogs = vi.fn(async () => [
                 {
