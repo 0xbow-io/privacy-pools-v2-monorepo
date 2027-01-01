@@ -1,20 +1,28 @@
 import { NestFactory } from "@nestjs/core";
 import { VersioningType } from "@nestjs/common";
+import type { NestExpressApplication } from "@nestjs/platform-express";
 import { AppModule } from "./app.module";
 import { RelayerConfig } from "./config/relayer-config";
 import { FATLogger } from "./logger/fat.logger";
 import { flushAlerts } from "./logger/alert-publisher";
 import { SwaggerModule, DocumentBuilder } from "@nestjs/swagger";
 import { installBigIntJson } from "./bigint-json";
+import { resolveTrustProxy } from "./throttling/chain-throttler.guard";
 
 installBigIntJson();
 
 async function bootstrap() {
-    const app = await NestFactory.create(AppModule, {
+    const app = await NestFactory.create<NestExpressApplication>(AppModule, {
         bufferLogs: true,
     });
     const logger = new FATLogger("Bootstrap");
     app.useLogger(logger);
+
+    const trustProxy = resolveTrustProxy(process.env.TRUST_PROXY_HOPS ?? process.env.TRUST_PROXY);
+    if (trustProxy !== false) {
+        app.set("trust proxy", trustProxy);
+        logger.log(`Express trust proxy enabled (${trustProxy} hop(s))`);
+    }
     // CORS: allow browser clients (ppv2 and similar) to call quote / relay /
     // details from the origin they are served from. Configured via the "cors"
     // section of relayer.config.json (exact `origins` + regex `origin_patterns`,
