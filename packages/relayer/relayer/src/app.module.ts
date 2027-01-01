@@ -1,6 +1,7 @@
 import { Module } from "@nestjs/common";
 import { APP_GUARD, APP_INTERCEPTOR } from "@nestjs/core";
-import { ThrottlerGuard, ThrottlerModule } from "@nestjs/throttler";
+import { ThrottlerModule } from "@nestjs/throttler";
+import { ChainScopedThrottlerGuard } from "./throttling/chain-throttler.guard";
 import { ClsModule } from "nestjs-cls";
 import { nanoid } from "nanoid";
 import { AppController } from "./app.controller";
@@ -17,6 +18,7 @@ import { ConfigModule } from "./config/config.module";
         ThrottlerModule.forRoot([
             { name: "quote", ttl: 60_000, limit: 20 },
             { name: "relay", ttl: 60_000, limit: 5 },
+            { name: "details", ttl: 60_000, limit: 60 },
         ]),
         ConfigModule,
         ClsModule.forRoot({
@@ -37,7 +39,7 @@ import { ConfigModule } from "./config/config.module";
     providers: [
         {
             provide: APP_GUARD,
-            useClass: ThrottlerGuard,
+            useClass: ChainScopedThrottlerGuard,
         },
         {
             provide: APP_INTERCEPTOR,

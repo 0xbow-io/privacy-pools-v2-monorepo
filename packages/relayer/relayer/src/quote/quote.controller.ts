@@ -47,7 +47,7 @@ const NOT_EXACT = false;
 // quote routes were also being checked against (and exhausted by) the much stricter "relay"
 // profile (5/60s) instead of only their own "quote" profile (20/60s). See commit c5efc0e7,
 // which added per-route-class throttling with no stated intent for routes to share limits.
-@SkipThrottle({ relay: true })
+@SkipThrottle({ relay: true, details: true })
 @UseInterceptors(QuoteDeadlineInterceptor)
 export class QuoteController {
     constructor(@Inject(QUOTE_SERVICE) private readonly quoteService: IQuoteService) {}

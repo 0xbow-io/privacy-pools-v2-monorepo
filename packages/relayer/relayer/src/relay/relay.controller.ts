@@ -1,5 +1,5 @@
 import { Body, Controller, HttpCode, HttpStatus, Inject, NotImplementedException, Post } from "@nestjs/common";
-import { Throttle } from "@nestjs/throttler";
+import { SkipThrottle, Throttle } from "@nestjs/throttler";
 import { RELAY_SERVICE, type IRelayService } from "./relay.interface";
 import {
     RelayResponseDto,
@@ -41,6 +41,7 @@ import { StellarWithdrawalRelayRequestDto, StellarRelayResponseDto } from "../dt
     StellarRelayResponseDto,
 )
 @Controller("relay/:chainType/:chainId")
+@SkipThrottle({ quote: true, details: true })
 export class RelayController {
     constructor(@Inject(RELAY_SERVICE) private readonly relayService: IRelayService) {}
 

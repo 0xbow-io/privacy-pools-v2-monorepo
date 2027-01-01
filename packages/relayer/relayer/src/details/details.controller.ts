@@ -1,4 +1,5 @@
 import { BadRequestException, Controller, Get, Inject, Param } from "@nestjs/common";
+import { SkipThrottle } from "@nestjs/throttler";
 import { FATLoggerService } from "../logger/fat.logger.provider";
 import { ApiExtraModels, ApiOkResponse, ApiOperation, getSchemaPath } from "@nestjs/swagger";
 import { ChainType } from "../config/enums";
@@ -21,6 +22,7 @@ import { DETAILS_SERVICE, type IDetailsService } from "./details.interface";
     StellarFullConfigDto
 )
 @Controller("details")
+@SkipThrottle({ quote: true, relay: true })
 export class DetailsController {
     constructor(
         @Inject(DETAILS_SERVICE) private readonly detailsService: IDetailsService,

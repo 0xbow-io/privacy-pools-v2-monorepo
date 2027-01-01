@@ -1,4 +1,5 @@
 import { Controller, HttpCode, HttpStatus, Post, UseGuards } from "@nestjs/common";
+import { SkipThrottle } from "@nestjs/throttler";
 import { StuckNonceReconcilerService } from "./stuck-nonce-reconciler.service";
 import { ReconcileAuthGuard } from "./reconcile-auth.guard";
 
@@ -12,6 +13,7 @@ import { ReconcileAuthGuard } from "./reconcile-auth.guard";
 /// Calls the exact same `reconcileAllChains()` the in-process timer calls —
 /// a second trigger, not a second implementation.
 @Controller("internal")
+@SkipThrottle({ quote: true, relay: true })
 export class ReconcileController {
     constructor(private readonly reconciler: StuckNonceReconcilerService) {}
 
